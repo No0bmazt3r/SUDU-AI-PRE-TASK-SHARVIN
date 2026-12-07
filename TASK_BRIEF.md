@@ -52,7 +52,15 @@ Build one agent using `create_agent` from `langchain.agents`.
   - At least one tool that is genuinely async
 
 ### 2. Tools
-> *[Original brief included an image here detailing the four tools; inferred/referenced names from Sections 3–6 include `search_products`, `get_product_details`, `add_to_shortlist`, plus a fourth tool (e.g. viewing/managing shortlist or categories) — confirm against the original image if available.]*
+
+Confirmed tool specifications (from the Section-2 image):
+
+| Tool | Purpose | Required Behaviour |
+|---|---|---|
+| `search_products` | Find products by name or description | Returns scored results with a confidence. Automatically selects a single high-confidence match. When several ambiguous matches are found, returns the choices for the user to pick from. |
+| `get_product_details` | Full detail for one product | Takes a `product_id`. Returns `price`, `stock`, `description` (plus key identifiers, subject to the 2,000-char cap). |
+| `add_to_shortlist` | Add a product to the shortlist | Must go through a custom state reducer (`add_shortlist_items`), merge shortlist entries by product ID, and sum quantities when an existing product is added again. |
+| `get_shortlist` | Show the shortlist with a running total | Reads agent state (`InjectedState`), **not** the product catalog. |
 
 - Use `InjectedState` where a tool needs to read state.
 - Tools return either `Dict[str, Any]` or a LangGraph `Command`.
