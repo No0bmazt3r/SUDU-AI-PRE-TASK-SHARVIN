@@ -128,6 +128,30 @@ correct rank-1 inside a clarification, not auto-selects. I didn't add a synonym 
 top-1 result. It auto-selected the two hex-bolt queries the plain pipeline asked about, and it
 added ~150 ms per search (p50 8 ms → 152 ms). It's off by default.
 
+## Kev on or off, local or cloud
+
+Both are switches: `KEV_ENABLED=1` and `AGENT_PROVIDER=local|cloud`, or `/kev on|off` and
+`/model local|cloud` inside the CLI, mid-conversation, keeping the shortlist.
+
+**Kev is off by default.** What I measured with it on:
+- **Gains.** Top-1 doesn't change (16/20, same four failures). It gives 2 more correct
+  auto-selects (the hex-bolt queries), which saves a clarification round on those.
+- **Speed.** Search goes from 8 ms to 152 ms. That step is 19× slower, but it's ~5% of a 3 s turn.
+  There's an 18 s cold start whenever Ollama has unloaded Kev after idling.
+- **Memory.** Kev takes 2.6 GB. The chat model plus Kev use 7.6 of 8.1 GB of VRAM. When a third
+  model was still loaded, Kev got pushed out and took 6.6 s per search.
+- **Risk.** It made the one confident wrong auto-select I've seen (the twin glands, Q1).
+
+Two extra auto-selects on 20 queries don't outweigh one confident wrong one, so I measured it and
+left it off. A 4B Kev might change that, but it won't fit beside the chat model on 8 GB.
+
+**Local is the default, cloud is an option.** Local runs with no API key, so anyone can reproduce
+the demos offline. The cloud path plugs any OpenAI-compatible API (Groq by default) into the same
+`create_agent`, tools and middleware; only the chat model changes. I added it because the 4B local
+model is the weakest link (Q4). A larger model is the direct test of whether those failures come
+from the model or from my agent. **[pending: cloud demo timings and tool-call behaviour from
+`AGENT_PROVIDER=cloud python demo/run_demos.py`]**
+
 ## 4. What stops an invented `product_id`?
 
 In code, two checks in `add_to_shortlist` *and* `get_product_details`:

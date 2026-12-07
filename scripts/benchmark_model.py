@@ -28,6 +28,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from envfile import load_env  # noqa: E402
+
+load_env()
+
 PROMPTS = [
     "Summarize in one sentence why SKU normalization matters for industrial catalogs.",
     "Given two products: Cable Gland PG16 Nylon (P-0017) and Cable Gland PG16 Brass (P-0018), ask the user to choose in two concise lines.",

@@ -8,6 +8,9 @@ dist/
 build/
 *.egg-info/
 
+# Local settings and secrets (.env.example is the committed template)
+.env
+
 # Virtual Environment
 .venv/
 venv/

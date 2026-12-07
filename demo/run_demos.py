@@ -19,6 +19,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from envfile import load_env  # noqa: E402
+
+load_env()
+
 from agent.build_agent import build_catalog_agent, build_chat_model
 
 
@@ -76,9 +80,10 @@ async def run_scenario(
 
 
 async def main() -> None:
-    model_name = os.getenv("AGENT_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
-    print(f"Building agent with model={model_name} (reasoning=False)...")
+    provider = os.getenv("AGENT_PROVIDER", "local").lower()
     llm = build_chat_model()
+    model_name = getattr(llm, "model", None) or getattr(llm, "model_name", "?")
+    print(f"Building agent with {provider} model={model_name}...")
     await llm.ainvoke("Reply with OK.")  # load the model first so turn timings aren't load time
     agent = build_catalog_agent(model=llm)
 
@@ -114,7 +119,8 @@ async def main() -> None:
     sections = [
         "# Agent Demo Transcripts",
         "",
-        f"Generated live by `demo/run_demos.py` against `create_agent` + `{model_name}` via Ollama, "
+        f"Generated live by `demo/run_demos.py` against `create_agent` + `{model_name}` "
+        f"({'Ollama, local' if provider in ('local', 'ollama') else 'cloud API'}), "
         f"Kev reranker {'on' if os.getenv('KEV_ENABLED') == '1' else 'off'}. Tool results are the exact JSON the model received.",
         "",
     ]
@@ -124,7 +130,7 @@ async def main() -> None:
         sections.append(md)
         print(f"  Completed (ok={ok})")
 
-    out_path = ROOT / "demo" / "transcripts.md"
+    out_path = ROOT / "docs" / ("transcripts.md" if provider in ("local", "ollama") else "transcripts_cloud.md")
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(sections), encoding="utf-8")
     print(f"Saved transcripts to {out_path}")

@@ -8,3 +8,4 @@ scikit-learn==1.9.1
 numpy==2.4.6
 httpx==0.29.0
 pytest==9.2.0
+rich==15.0.0

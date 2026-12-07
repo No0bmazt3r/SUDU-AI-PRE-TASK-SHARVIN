@@ -280,3 +280,38 @@ def test_middleware_retries_when_model_skips_tools():
     out = asyncio.run(agent.ainvoke({"messages": [HumanMessage(content="show my shortlist")]}))
     assert any(isinstance(m, ToolMessage) for m in out["messages"])  # the tool really ran
     assert not any(str(m.content).startswith("[app reminder") for m in out["messages"])  # nudge not saved
+
+
+def test_chat_model_provider_switch(monkeypatch):
+    from agent.build_agent import DEFAULT_CLOUD_BASE_URL, build_chat_model
+
+    for var in ("CLOUD_API_KEY", "GROQ_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(var, raising=False)
+    assert type(build_chat_model(provider="local")).__name__ == "ChatOllama"
+    with pytest.raises(RuntimeError):
+        build_chat_model(provider="cloud")  # no key -> clear error, not a crash mid-turn
+    with pytest.raises(ValueError):
+        build_chat_model(provider="gpu-cluster")
+    monkeypatch.setenv("CLOUD_API_KEY", "test-key")
+    cloud = build_chat_model(provider="cloud")  # constructing it makes no network call
+    assert type(cloud).__name__ == "ChatOpenAI"
+    assert cloud.openai_api_base == DEFAULT_CLOUD_BASE_URL
+
+
+def test_envfile_loader(tmp_path, monkeypatch):
+    from envfile import load_env
+
+    f = tmp_path / ".env"
+    f.write_text(
+        "# comment\nexport KEV_ENABLED=1\nCLOUD_MODEL=\nAGENT_MODEL='qwen-x'  # trailing\nAGENT_BASE_URL=http://shell-should-win\n"
+    )
+    for k in ("KEV_ENABLED", "CLOUD_MODEL", "AGENT_MODEL"):
+        monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("AGENT_BASE_URL", "http://from-shell")
+    load_env(f)
+    import os
+
+    assert os.environ["KEV_ENABLED"] == "1"
+    assert os.environ["AGENT_MODEL"] == "qwen-x"
+    assert "CLOUD_MODEL" not in os.environ  # blank -> code default
+    assert os.environ["AGENT_BASE_URL"] == "http://from-shell"

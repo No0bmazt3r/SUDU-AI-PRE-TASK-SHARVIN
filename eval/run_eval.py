@@ -18,6 +18,10 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from envfile import load_env  # noqa: E402
+
+load_env()
+
 from catalog import CatalogService
 from services.scorer import HybridSearchEngine, ScoringConfig
 

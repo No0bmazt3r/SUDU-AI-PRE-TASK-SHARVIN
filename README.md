@@ -4,8 +4,9 @@ A product-search, clarification and shortlist agent built with `create_agent` fr
 `langchain.agents` (`langchain==1.0.4`, `langgraph==1.0.3`) on top of the read-only
 `CatalogService` starter kit. Runs fully local on Ollama.
 
-- Write-up: [`WRITEUP.md`](WRITEUP.md)
-- Demo transcripts: [`demo/transcripts.md`](demo/transcripts.md)
+- Write-up: [`docs/WRITEUP.md`](docs/WRITEUP.md)
+- Demo transcripts: [`docs/transcripts.md`](docs/transcripts.md)
+- Task brief, build plan and starter-kit analysis: [`docs/`](docs/)
 
 `catalog/service.py`, `data/products.json` and `eval/queries.json` are byte-identical to the
 starter kit (commit `99705fa`). All workarounds live in my own layer.
@@ -25,8 +26,10 @@ starter kit (commit `99705fa`). All workarounds live in my own layer.
 | `eval/run_eval.py` | baseline vs before/after tuning, failing query names, per-query diff |
 | `scripts/probe_catalog_service.py` | reproduces the `CatalogService` bugs and data issues |
 | `scripts/benchmark_model.py` | latency / tokens-per-second / tool-calling check for an Ollama model |
-| `demo/run_demos.py` | runs the 3 demo scenarios live and writes `demo/transcripts.md` |
-| `main.py` | interactive CLI |
+| `demo/run_demos.py` | runs the 3 demo scenarios live and writes `docs/transcripts.md` |
+| `main.py` | interactive CLI (Rich) |
+| `envfile.py` | loads `.env` (stdlib, no python-dotenv) |
+| `docs/` | write-up, demo transcripts, task brief, build plan, starter-kit analysis |
 
 ## Setup
 
@@ -49,16 +52,40 @@ Without internet it falls back to TF-IDF and the eval prints `Embedding backend:
 ignores `think=false` and puts ~400 tokens of reasoning into every reply (6.0 s vs 0.42 s
 for the same tool call on my machine).
 
-### Configuration (env vars)
+### Configuration (`.env`)
+
+```bash
+cp .env.example .env    # then edit .env
+```
+
+Every entrypoint reads `.env` at the repo root (`envfile.py`, no extra dependency).
+Variables set in your shell override the file, so one-off runs like `KEV_ENABLED=1 python main.py`
+still work. `.env` is git-ignored; put API keys there or in your shell, never in `.env.example`.
+
 
 | Var | Default | |
 |---|---|---|
-| `AGENT_MODEL` | `qwen3:4b-instruct-2507-q4_K_M` | any Ollama model with tool calling |
-| `AGENT_BASE_URL` | `http://127.0.0.1:11434` | |
+| `AGENT_PROVIDER` | `local` | `local` = Ollama on this machine, `cloud` = any OpenAI-compatible API |
+| `AGENT_MODEL` | `qwen3:4b-instruct-2507-q4_K_M` | local model (any Ollama model with tool calling) |
+| `AGENT_BASE_URL` | `http://127.0.0.1:11434` | local Ollama URL |
 | `AGENT_NUM_CTX` | `8192` | Ollama's default 4096 silently drops the system prompt in longer chats |
-| `AGENT_PROVIDER` | `ollama` | `openai` uses `ChatOpenAI` (`OPENAI_API_KEY`, `OPENAI_BASE_URL`) |
+| `CLOUD_MODEL` | `llama-3.3-70b-versatile` | cloud model; use any tool-calling model your provider lists |
+| `CLOUD_BASE_URL` | `https://api.groq.com/openai/v1` | e.g. `https://api.openai.com/v1`, `https://openrouter.ai/api/v1` |
+| `CLOUD_API_KEY` | falls back to `GROQ_API_KEY`, then `OPENAI_API_KEY` | |
 | `KEV_ENABLED` | `0` | `1` turns on the Kev reranker |
 | `KEV_MODEL` / `KEV_BASE_URL` | `kev:0.8b-q8_0` / Ollama | also works against `kev.serve` on port 8009 |
+
+Examples:
+
+```bash
+python main.py                                  # local model, Kev off (the defaults)
+KEV_ENABLED=1 python main.py                    # local model, Kev on
+AGENT_PROVIDER=cloud python main.py             # cloud model (needs an API key)
+AGENT_PROVIDER=cloud python demo/run_demos.py   # cloud demos -> docs/transcripts_cloud.md
+```
+
+Inside the CLI you can also switch without restarting; the conversation and shortlist are kept:
+`/model local`, `/model cloud`, `/kev on`, `/kev off`.
 
 ## Run
 
@@ -66,34 +93,55 @@ for the same tool call on my machine).
 python scripts/probe_catalog_service.py   # what I verified about CatalogService
 pytest -q                                 # 20 tests, no Ollama needed
 python eval/run_eval.py                   # search eval, no LLM needed (KEV_ENABLED=1 to include Kev)
-python demo/run_demos.py                  # 3 demo flows -> demo/transcripts.md
+python demo/run_demos.py                  # 3 demo flows -> docs/transcripts.md
 python main.py                            # interactive CLI
 ```
 
 ### The CLI
 
-Replies stream as they're generated, and every turn shows what the agent actually did:
+Built with [Rich](https://github.com/Textualize/rich). Replies stream into a live panel, and every turn
+shows what the agent actually did and where the time went:
 
 ```
-You › hex bolt m12 50
-  ⚙ search_products(query='hex bolt m12 50')  model 733ms · 749→34 tok
-  ↳ selected P-0001 Hex Bolt M12 x 50mm (confidence 0.95)  tool 177ms (semantic 19ms · keyword 0ms · kev 155ms)
-Agent › Product found: Hex Bolt M12 x 50mm (ID: P-0001) ...
-  ─ turn 2.40s · model 2 call(s) 2.22s · tools 177ms · tokens 1868→111
+You › I need a Cable Gland PG16
+  ⚙ search_products(query='Cable Gland PG16')   model 866ms · 816→26 tok
+  ↳ needs clarification · 5 choices   tool 28ms (semantic 15ms · keyword 3ms · kev off)
+ #   ID       Code              Product                             Price   Stock   Conf.
+──────────────────────────────────────────────────────────────────────────────────────────
+ 1   P-0017   CBL-GLD-PG16      Cable Gland PG16                1.30 /PCS     700    1.00
+ 2   P-0018   CBL-GLD-PG16-BR   Cable Gland PG16                1.55 /PCS     350    1.00
+ ...
+╭─ Agent ──────────────────────────────────────────────────────────────────╮
+│ Multiple matching products were found. Which one would you like? ...     │
+╰──────────────────────────────────────────────────────────────────────────╯
+───────────────────── turn 6.65s · model 2 call(s) 6.62s · tools 15ms · tokens 2,358→294
+
+You › /shortlist
+                      Shortlist · 2 items
+╭─────┬────────┬─────────────────────┬────────────┬────────────╮
+│ Qty │ ID     │ Product             │ Unit price │ Line total │
+├─────┼────────┼─────────────────────┼────────────┼────────────┤
+│  10 │ P-0003 │ Hex Bolt M10 x 40mm │  1.40 /PCS │      14.00 │
+│ 300 │ P-0004 │ Hex Nut M12         │  0.35 /PCS │     105.00 │
+├─────┼────────┼─────────────────────┼────────────┼────────────┤
+│ 310 │        │ Total               │            │ MYR 119.00 │
+╰─────┴────────┴─────────────────────┴────────────┴────────────╯
 ```
 
 - `⚙` a tool call the model made, and how long that model call took
-- `↳` / `✗` the tool's result (or error), with the search broken into semantic / keyword / Kev time
-- `↻` the model answered without calling a tool, so the middleware asked again
-- a reply with no `⚙` line above it did **not** touch the catalog or the shortlist
+- `↳` / `✗` the tool's result or error; searches break down into semantic / keyword / Kev time,
+  and clarifications show the scored choices
+- a yellow **draft** panel means the model answered without calling a tool, so the middleware
+  asked again; an Agent panel with no `⚙` line above it did **not** touch the catalog or shortlist
 
 Commands (answered locally, no model call): `/tools`, `/shortlist` (straight from agent
-state), `/state`, `/raw` (show the exact tool JSON), `/reset`, `/quit`.
+state), `/state`, `/raw` (show the exact tool JSON), `/model local|cloud`, `/kev on|off`,
+`/reset`, `/quit`. Up/down arrows recall earlier inputs.
 
 ## Benchmarks (full output)
 
 All runs on an RTX 5050 Laptop GPU (8 GB), 16-core CPU, Ollama 0.40.16, 2026-12-07.
-Summary tables and analysis are in [`WRITEUP.md`](WRITEUP.md) §3.
+Summary tables and analysis are in [`docs/WRITEUP.md`](docs/WRITEUP.md) §3.
 
 ### Search eval, Kev off (`python eval/run_eval.py`)
 

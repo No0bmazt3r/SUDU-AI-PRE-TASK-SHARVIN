@@ -12,10 +12,15 @@ from langgraph.checkpoint.memory import InMemorySaver
 # Non-thinking Qwen3 build. Plain `qwen3:4b` on Ollama now resolves to the 2507 *thinking*
 # model, which ignores think=false and leaks ~400 tokens of reasoning into every reply.
 DEFAULT_OLLAMA_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
+# Cloud default: Groq's OpenAI-compatible endpoint. Override CLOUD_MODEL with any
+# tool-calling model your provider lists.
+DEFAULT_CLOUD_BASE_URL = "https://api.groq.com/openai/v1"
+DEFAULT_CLOUD_MODEL = "llama-3.3-70b-versatile"
 
 from agent.middleware import ClarificationGuardMiddleware
 from agent.prompts import SYSTEM_PROMPT
 from services.catalog_adapter import CatalogAdapter
+from services.kev_client import KevClient
 from services.scorer import HybridSearchEngine, ScoringConfig
 from state.agent_state import CatalogAgentState
 from tools.details import build_details_tool
@@ -30,16 +35,28 @@ def build_chat_model(
     base_url: Optional[str] = None,
     temperature: float = 0.0,
 ) -> BaseChatModel:
-    """Create the chat model from args or env vars (Ollama default, OpenAI API fallback)."""
-    prov = (provider or os.getenv("AGENT_PROVIDER", "ollama")).strip().lower()
-    if prov == "openai":
+    """Chat model from args or env vars.
+
+    ``local`` (default): Ollama on this machine (AGENT_MODEL, AGENT_BASE_URL).
+    ``cloud``: any OpenAI-compatible API (CLOUD_MODEL, CLOUD_BASE_URL, CLOUD_API_KEY),
+    Groq by default; set CLOUD_BASE_URL for OpenAI, OpenRouter, etc.
+    """
+    prov = (provider or os.getenv("AGENT_PROVIDER", "local")).strip().lower()
+    if prov in {"cloud", "openai"}:
         from langchain_openai import ChatOpenAI
 
+        api_key = os.getenv("CLOUD_API_KEY") or os.getenv("GROQ_API_KEY") or os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("cloud model needs CLOUD_API_KEY (or GROQ_API_KEY / OPENAI_API_KEY)")
         return ChatOpenAI(
-            model=model_name or os.getenv("AGENT_MODEL", "gpt-4o-mini"),
-            base_url=base_url or os.getenv("OPENAI_BASE_URL") or None,
+            model=model_name or os.getenv("CLOUD_MODEL", DEFAULT_CLOUD_MODEL),
+            base_url=base_url or os.getenv("CLOUD_BASE_URL", DEFAULT_CLOUD_BASE_URL),
+            api_key=api_key,
             temperature=temperature,
+            stream_usage=True,  # token counts in the CLI while streaming
         )
+    if prov not in {"local", "ollama"}:
+        raise ValueError(f"AGENT_PROVIDER must be 'local' or 'cloud', got {prov!r}")
 
     from langchain_ollama import ChatOllama
 
@@ -62,12 +79,14 @@ def build_catalog_agent(
     scoring_config: Optional[ScoringConfig] = None,
     checkpointer: Optional[Any] = None,
     use_checkpointer: bool = True,
+    kev_client: Optional[KevClient] = None,
 ):
     """Build and compile the Product Catalog Research Agent via ``create_agent``."""
     adapter = CatalogAdapter()
     engine = HybridSearchEngine(
         adapter=adapter,
         config=scoring_config or ScoringConfig(),
+        kev_client=kev_client,  # shared so the CLI can switch Kev on/off live
     )
 
     search_products = build_search_tool(engine)
