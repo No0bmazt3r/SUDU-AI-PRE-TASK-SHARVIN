@@ -13,16 +13,25 @@ starter kit (commit `99705fa`). All workarounds live in my own layer.
 
 ## 1. Setup
 
-You need Python 3.10+ (tested on 3.12) and [Ollama](https://ollama.com) installed. Then run the
-setup script for your OS from the repo root:
+Run the setup script for your OS from the repo root:
 
 | OS | Command |
 |---|---|
 | Linux / macOS | `./setup.sh` |
 | Windows | `setup.bat` |
 
-The script creates `.venv`, installs `requirements.txt`, copies `.env.example` to `.env` (if you
-don't have one yet) and pulls the chat model. Then activate the venv:
+The script:
+
+1. Installs Python (3.10+, tested on 3.12) and [Ollama](https://ollama.com) if they're missing:
+   `apt`/`dnf`/`brew` and Ollama's official installer on Linux / macOS (asks for your `sudo`
+   password), `winget` on Windows. On Windows it then asks you to open a new terminal and run
+   `setup.bat` again, because the current window can't see the new programs yet.
+2. Starts the Ollama server if it isn't running.
+3. Creates `.venv`, installs `requirements.txt` and copies `.env.example` to `.env` (if you don't
+   have one yet).
+4. Pulls the chat model and Kev, and creates `kev-full` (section 2).
+
+Then activate the venv:
 
 ```bash
 source .venv/bin/activate      # Linux / macOS

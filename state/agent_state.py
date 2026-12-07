@@ -8,7 +8,7 @@ from typing import Annotated, Any, Dict, List, Optional
 from typing_extensions import NotRequired
 
 from langchain.agents import AgentState
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 
 
 REPLACE_SHORTLIST_KEY = "__replace__"
@@ -129,22 +129,36 @@ _NUMBER_WORDS = {
 _STANDALONE_INT = re.compile(r"(?<![\w.-])\d+(?![\w.-]|\.\d)")
 
 
+_YES = re.compile(r"^\s*(yes|yeah|yep|yup|sure|ok|okay|please|go ahead|do it|confirm|correct|y)\b", re.IGNORECASE)
+
+
+def _stated_numbers(text: str) -> set[int]:
+    text = text.lower()
+    stated = {int(n) for n in _STANDALONE_INT.findall(text)}
+    return stated | {v for w, v in _NUMBER_WORDS.items() if re.search(rf"\b{w}\b", text)}
+
+
 def quantity_is_grounded(state: Optional[Dict[str, Any]], quantity: int) -> bool:
-    """True if the user's latest message states this quantity (digit or number word).
+    """True if the user's latest message states this quantity (digit or number word), or
+    the user said "yes" to an agent question that offered it ("Add 6 of these?" -> "yes").
 
     Stops the model filling in a quantity the user never gave ("add P-0001" -> 1).
     ponytail: number words up to ten + dozen, latest message only; extend if users say
     "twenty" or give the quantity two messages back.
     """
-    human = next(
-        (m for m in reversed((state or {}).get("messages") or []) if isinstance(m, HumanMessage)), None
-    )
-    if human is None:
+    messages = (state or {}).get("messages") or []
+    i = next((i for i in range(len(messages) - 1, -1, -1) if isinstance(messages[i], HumanMessage)), None)
+    if i is None:
         return False
-    text = str(human.content).lower()
-    stated = {int(n) for n in _STANDALONE_INT.findall(text)}
-    stated |= {v for w, v in _NUMBER_WORDS.items() if re.search(rf"\b{w}\b", text)}
-    return quantity in stated
+    text = str(messages[i].content)
+    if quantity in _stated_numbers(text):
+        return True
+    if not _YES.match(text):
+        return False
+    asked = next((m for m in reversed(messages[:i]) if isinstance(m, AIMessage) and m.content), None)
+    # only numbers inside the question, not e.g. "stock of 610" earlier in the same reply
+    questions = re.findall(r"[^.?!\n]*\?", str(asked.content)) if asked else []
+    return quantity in _stated_numbers(" ".join(questions))
 
 
 def _last_write_wins(_old: Any, new: Any) -> Any:

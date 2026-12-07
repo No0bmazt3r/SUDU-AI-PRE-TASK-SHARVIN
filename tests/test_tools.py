@@ -346,6 +346,16 @@ def test_quantity_is_grounded():
     assert not quantity_is_grounded(said("add 2.5"), 2)
     assert not quantity_is_grounded({}, 1)
 
+    # "yes" to an agent question that offered the quantity
+    offer = AIMessage(content="It's 1.40 MYR, stock 610. Would you like to add 6 of these to your shortlist?")
+    def answered(text):
+        return {"messages": [HumanMessage(content="I need 6 bolts"), offer, HumanMessage(content=text)]}
+
+    assert quantity_is_grounded(answered("yes"), 6)
+    assert quantity_is_grounded(answered("ok please"), 6)
+    assert not quantity_is_grounded(answered("yes"), 610)  # stock, not in the question
+    assert not quantity_is_grounded(answered("no thanks"), 6)
+
 
 class _ParallelDetailsFake(_RecordingFakeChatModel):
     """Calls get_product_details for two products in one step, like "5 and 3"."""
