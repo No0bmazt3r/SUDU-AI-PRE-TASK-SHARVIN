@@ -1,6 +1,33 @@
-__pycache__/
+# Python
 *.pyc
-.pytest_cache/
-.env
+__pycache__/
+*.pyi
+*.egg
+*.egg-info/
+
+# Virtual Environment
 .venv/
+venv/
+ENV/
+env/
+
+# Data files (63-product catalog)
+data/products.json
+
+# Evaluation data
+eval/queries.json
+
+# Ollama / Model cache
+.ollama/
 .cache/
+
+# Note: catalog/service.py is a third-party API and should not be tracked changes
+# catalog/ directory may have generated files depending on the setup
+
+# Cache and generated files
+.cache/
+/.cache/
+
+# Operating system specific
+.DS_Store
+Thumbs.db

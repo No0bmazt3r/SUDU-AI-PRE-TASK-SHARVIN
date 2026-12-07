@@ -1,6 +1,45 @@
-__pycache__/
+# Python
 *.pyc
-.pytest_cache/
-.env
+__pycache__/
+*.pyi
+*.egg
+*.egg-info/
+dist/
+build/
+*.egg-info/
+
+# Virtual Environment
 .venv/
+venv/
+ENV/
+env/
+
+# Ollama / Model cache
+.ollama/
 .cache/
+
+# IDE / Editor specific
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Data & Cache
+/*.cache/
+/.npy
+/*.npz
+
+# Temporary / generated files
+*.log
+*.tmp
+
+# Cache and generated files
+.cache/
+/.cache/
+
+#working notes (human artifacts)
+FILE_STRUCTURE.md
+
+# Git specific
+/.git/
