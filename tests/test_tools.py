@@ -66,6 +66,17 @@ def test_details_tool_handles_long_row_and_not_found():
     )
     assert json.loads(typed.update["messages"][0].content)["product"]["id"] == "P-0002"
 
+    # A product code the user typed resolves to its product (models pass codes as ids)
+    by_code = details_tool.func(
+        product_id="CBL-PVC-25", state={"messages": [HumanMessage(content="CBL-PVC-25")]}, tool_call_id="tc-5"
+    )
+    assert json.loads(by_code.update["messages"][0].content)["product"]["id"] == "P-0011"
+    # ...but not a code two products share once normalized
+    clash = details_tool.func(
+        product_id="sw-2g-13a", state={"messages": [HumanMessage(content="sw-2g-13a")]}, tool_call_id="tc-6"
+    )
+    assert clash["error"] == "product_not_found"
+
 
 def test_id_is_grounded():
     assert id_is_grounded({"seen_product_ids": ["P-0001"]}, "P-0001")

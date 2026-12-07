@@ -1,8 +1,11 @@
 # Write-up: Product Catalog Research Agent
 
-Setup: `create_agent` + `qwen3:4b-instruct-2507` on Ollama (RTX 5050 laptop, 8 GB), embeddings
-`bge-small-en-v1.5` on CPU, optional Kev-0.8B reranker. Every number below comes from
-`eval/run_eval.py`, `scripts/probe_catalog_service.py` or `demo/run_demos.py`.
+Setup: `create_agent` + `qwen3:4b-instruct-2507` on Ollama (RTX 5050 laptop, 8 GB), or any
+OpenAI-compatible cloud model; embeddings `bge-small-en-v1.5` on CPU; optional Kev-0.8B as a
+reranker or as the whole search. Every number below comes from `eval/run_eval.py`,
+`eval/run_agent_eval.py`, `scripts/benchmark_model.py`, `scripts/probe_catalog_service.py` or
+`demo/run_demos.py`. Sections 1–5 answer the brief's questions; section 6 is what I tried after
+that, and why.
 
 ## How I got here
 
@@ -134,7 +137,8 @@ Both are switches: `SEARCH_MODE=hybrid|rerank|kev` and `AGENT_PROVIDER=local|clo
 `/search hybrid|rerank|kev` and `/model local|cloud` inside the CLI, mid-conversation, keeping the
 shortlist.
 
-**Kev is off by default.** What I measured with it on:
+**Kev is off by default.** What I measured with it on (stock `kev:0.8b-q8_0`; section 6 has the
+later `kev-full` runs and Kev as the whole search):
 - **Gains.** Top-1 doesn't change (16/20, same four failures). It gives 2 more correct
   auto-selects (the hex-bolt queries), which saves a clarification round on those.
 - **Speed.** Search goes from 8 ms to 152 ms. That step is 19× slower, but it's ~5% of a 3 s turn.
@@ -150,8 +154,8 @@ left it off. A 4B Kev might change that, but it won't fit beside the chat model 
 the demos offline. The cloud path plugs any OpenAI-compatible API (Groq by default) into the same
 `create_agent`, tools and middleware; only the chat model changes. I added it because the 4B local
 model is the weakest link (Q4). A larger model is the direct test of whether those failures come
-from the model or from my agent. **[pending: cloud demo timings and tool-call behaviour from
-`AGENT_PROVIDER=cloud python demo/run_demos.py`]**
+from the model or from my agent. Section 6 has the result: on both eval sets the 120B cloud model
+reaches the same products as the 4B local one, with the same misses.
 
 ## 4. What stops an invented `product_id`?
 
@@ -192,7 +196,13 @@ just passed `quantity=1` itself. So it's enforced in code, the same way as ids:
 `quantity_is_grounded` only accepts a quantity that appears in the user's **latest message**, as a
 standalone number or a number word ("5", "five", "a dozen"). Digits inside ids and specs don't
 count ("P-0001" is not 1, "M12" is not 12). Otherwise the tool returns `quantity_not_given`, and the
-model asks "How many would you like?". The hidden note is now marked internal, and it says picking
+model asks "How many would you like?".
+
+Using it later I hit the rule being too strict. I'd asked for 6 bolts and picked one from the
+choices, the agent asked "Would you like to add 6 of these?", and I said "yes". The add was refused, because "yes"
+has no number in it. So a plain yes ("yes", "ok", "sure", "go ahead") now also accepts a number from
+the *question* the agent just asked. Only the question counts: in "stock 610. Would you like to add
+6?", "yes" approves 6, never 610. The hidden note is now marked internal, and it says picking
 is not adding.
 
 Re-running my conversation and three variants against the live model (`demo/run_demos.py` Demo 3 shows the rejection):
@@ -211,8 +221,10 @@ with `InvalidUpdateError`. A last-write-wins reducer fixed it, and there's a tes
 model that makes the parallel calls.
 
 **What still gets through:** a number in the latest message that means something else. In
-"add 5 and 3", meaning options, the model could add 5 units of one of them. Only the latest message
-counts, so a quantity given two messages back is refused and the user is asked again. Number words
+"add 5 and 3", meaning options, the model could add 5 units of one of them. And a "yes" approves
+whatever number the agent put in its question, so if the model offers a made-up quantity and the
+user agrees without reading, it goes through; at least the user saw it. Otherwise only the latest
+message counts, so a quantity given two messages back is refused and the user is asked again. Number words
 stop at ten plus "dozen", and "a"/"an" count as 1.
 
 ## 5. One thing I'd improve with more time
@@ -222,3 +234,96 @@ Stop letting the model narrate state changes. Today the reply after an add is fr
 state (the CLI's `/shortlist` already does this). And I'd add a post-model check that rejects a
 reply claiming an action with no matching `ToolMessage` in the turn. That turns "the model said
 it" into "the state says it", which matters more here than another point of top-1.
+
+## 6. What I tried after that, and why
+
+These came after answering the brief. None of them changed the search scoring above.
+
+**Which chat model.** I wanted to know if the plain `qwen3:4b` was really unusable, so I made it the
+default and benchmarked it against the instruct build and a cloud model
+(`scripts/benchmark_model.py`, which now also runs against the cloud API):
+
+| Model | Reply p50 | Worst reply | Tool call | Tool calling |
+|---|---|---|---|---|
+| `qwen3:4b` (thinking build) | 5.99 s | 87.1 s (5,005 tokens) | 15.85 s | pass |
+| `qwen3:4b-instruct-2507` | 0.81 s | 1.39 s | 0.54 s | pass |
+| `openai/gpt-oss-120b` on Groq | 0.80 s | 0.92 s | 0.45 s | pass |
+
+All three work; the thinking build is 7× slower per reply and sometimes runs away. I switched the
+default back to the instruct build. (Groq had also retired `llama-3.3-70b-versatile`, my first
+cloud default, so the cloud default is now `openai/gpt-oss-120b`.)
+
+**Kev as the whole search.** Kev is a decision model: it scores a fixed set of options. As a
+reranker it only sees the hybrid top 10, so I tried giving it the whole catalog and letting it
+decide alone. The stock Ollama build stops at 512 tokens and the catalog is ~3,000, so I made
+`kev-full` (same weights, bigger batch). First try, with "none of these" as an option: 11/20 top-1,
+because Kev often preferred "none" when the right product was its top product pick. As a proper
+search mode, ranking products only and asking when unsure, it gets **14/20 top-1, 17/20 recall@5,
+9/9 correct auto-selects, ~600 ms per search**: below the tuned hybrid search (16/20, 6 ms) on this
+set. One honest caveat: its pick-or-ask cutoffs (≥ 0.25, lead ≥ 0.15) were set by looking at its
+confidence on these same 20 queries, which is the kind of fitting I avoided for the synonym map. I
+accepted that for an experimental mode, and checked it on a set I wrote afterwards (below), where it
+made no wrong auto-selects either.
+
+**Search mode as a switch.** `SEARCH_MODE=hybrid|rerank|kev` (default `hybrid`) is independent of
+`AGENT_PROVIDER=local|cloud`, so any combination works, e.g. the cloud model talking to the user
+while Kev runs locally inside search. If Kev is down, `kev` mode falls back to hybrid.
+
+**A harder eval set of my own.** 20 queries is a small sample, and I tuned on it. So I wrote 30 more
+(`eval/queries_hard.json`) in five kinds: trade terms with no word in common with the product
+("rawl bolt"), Malay (the catalog prices in MYR: "kipas siling", "pili air"), unit conversions
+("100mm grinder"), negation ("m12 bolt, not the galvanised one") and heavy typos. My first draft was
+too easy: the starter-kit search got 21/30 on it, because the queries reused catalog words. I
+rewrote it before running anything else, and nothing was tuned on it.
+
+| Search method | Top-1 | Recall@5 | Auto-selected (correct) |
+|---|---|---|---|
+| `CatalogService.search` | 17/30 | 23/30 | — |
+| Hybrid, before tuning | 16/30 | 24/30 | 4 (4) |
+| **Hybrid, after tuning** | **18/30** | **28/30** | 8 (8) |
+| Hybrid after tuning + Kev reranker | 20/30 | 28/30 | 9 (9) |
+| Kev standalone | 22/30 | 25/30 | 4 (4) |
+
+What it told me: the tuning carries over mostly as recall (the right product is in the choices
+28/30 times) and only +2 on top-1. The hybrid misses are mostly near-twins at rank 2, and it can't
+read negation ("not the galvanised one" ranks the galvanised bolt first). Kev standalone wins this
+set (22/30, all four negations right) after losing the starter-kit one, so neither approach wins
+everywhere. No mode auto-selected a wrong product on either set. Malay and unit conversions fail
+almost everywhere. I'm leaving them as future work, because a Malay word list or synonym map
+written while looking at these 30 queries would only teach to this test.
+
+**Local vs cloud, end to end.** The search eval never touches the chat model, so it can't compare
+local and cloud. I wrote `eval/run_agent_eval.py`, which types each query into the whole agent in a
+fresh conversation and checks where it ended up: picked the right product, asked with the right
+product among the choices, picked a wrong one, or never searched.
+
+| | Local `qwen3:4b-instruct` | Cloud `gpt-oss-120b` (Groq) |
+|---|---|---|
+| Starter-kit set: reached the right product | 18/20 | 15/17 (3 not scored, see below) |
+| Hard set: reached the right product | 28/30 | 28/30 |
+| Picked a wrong product (either set) | 0 | 0 |
+| Turn time p50 (starter-kit / hard) | 3.5 s / 4.9 s | 8.4 s / 10.5 s |
+
+Both models miss the same queries (rust loosener can, dynabolt; kipas siling, pili air), and in each
+case the agent searched and the right product wasn't among the choices search returned. So the remaining misses are
+search's, not the chat model's: a 30× bigger model doesn't fix them. Local was faster because Groq's
+free tier allows 8,000 tokens a minute; in the single-call benchmark they're equal.
+
+The agent eval found one real bug, which I fixed. The cloud model sometimes passed the product
+*code* `CBL-PVC-25` to `get_product_details` as if it were an ID, got "not found", and in one of
+three tries told the user the product doesn't exist. `get_product_details` now accepts a code when
+exactly one product has it (codes clash once normalised for P-0030/P-0031 and P-0023/P-0024, and
+those still return "not found"). I treated this differently from the hard-set misses: it's a wrong
+answer any user typing a code could get, and the fix changes no search ranking, so it isn't fitting
+the eval. The same runs showed a cloud request could hang with no timeout; cloud calls now time out
+after 60 s.
+
+Running these evals used up Groq's free daily cap (200,000 tokens) partway through the final cloud
+run of the starter-kit set, so 3 of its 20 queries weren't scored. All three were picked correctly
+in the two earlier full cloud runs of that set.
+
+**Future work from all of this:** Malay terms, unit conversions and negation ("not the galvanised
+one") fail in search for every mode and both models. Each needs a real fix (a Malay word list,
+unit-aware matching, handling "not" in the query) checked on queries I haven't seen yet, not on
+these 30.
+

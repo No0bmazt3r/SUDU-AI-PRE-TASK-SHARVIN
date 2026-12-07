@@ -1,0 +1,152 @@
+[
+  {
+    "query": "rawl bolt",
+    "expected_id": "P-0007",
+    "type": "trade_term"
+  },
+  {
+    "query": "lan cable 305m",
+    "expected_id": "P-0015",
+    "type": "trade_term"
+  },
+  {
+    "query": "tv aerial cable",
+    "expected_id": "P-0016",
+    "type": "trade_term"
+  },
+  {
+    "query": "earth leakage breaker 40a",
+    "expected_id": "P-0026",
+    "type": "trade_term"
+  },
+  {
+    "query": "lightning protector for db",
+    "expected_id": "P-0029",
+    "type": "trade_term"
+  },
+  {
+    "query": "consumer unit 8 way",
+    "expected_id": "P-0028",
+    "type": "trade_term"
+  },
+  {
+    "query": "lineman pliers",
+    "expected_id": "P-0039",
+    "type": "trade_term"
+  },
+  {
+    "query": "cap head bolt m8",
+    "expected_id": "P-0006",
+    "type": "trade_term"
+  },
+  {
+    "query": "safety shoes size 7",
+    "expected_id": "P-0053",
+    "type": "trade_term"
+  },
+  {
+    "query": "reflective bib",
+    "expected_id": "P-0052",
+    "type": "trade_term"
+  },
+  {
+    "query": "spanar 12mm",
+    "expected_id": "P-0037",
+    "type": "malay"
+  },
+  {
+    "query": "paip pvc 25mm",
+    "expected_id": "P-0058",
+    "type": "malay"
+  },
+  {
+    "query": "kipas siling",
+    "expected_id": "P-0034",
+    "type": "malay"
+  },
+  {
+    "query": "sarung tangan nitril",
+    "expected_id": "P-0050",
+    "type": "malay"
+  },
+  {
+    "query": "pita pengukur 5m",
+    "expected_id": "P-0041",
+    "type": "malay"
+  },
+  {
+    "query": "gam epoksi",
+    "expected_id": "P-0056",
+    "type": "malay"
+  },
+  {
+    "query": "pili air",
+    "expected_id": "P-0060",
+    "type": "malay"
+  },
+  {
+    "query": "100mm grinder",
+    "expected_id": "P-0045",
+    "type": "unit_conversion"
+  },
+  {
+    "query": "16 ft tape",
+    "expected_id": "P-0041",
+    "type": "unit_conversion"
+  },
+  {
+    "query": "1400mm ceiling fan",
+    "expected_id": "P-0034",
+    "type": "unit_conversion"
+  },
+  {
+    "query": "m12 bolt, not the galvanised one",
+    "expected_id": "P-0001",
+    "type": "negation"
+  },
+  {
+    "query": "pg16 gland, the plastic one",
+    "expected_id": "P-0017",
+    "type": "negation"
+  },
+  {
+    "query": "18v drill without battery",
+    "expected_id": "P-0044",
+    "type": "negation"
+  },
+  {
+    "query": "led panel, the lower wattage one",
+    "expected_id": "P-0032",
+    "type": "negation"
+  },
+  {
+    "query": "galvanized hexbolt m12",
+    "expected_id": "P-0002",
+    "type": "typo"
+  },
+  {
+    "query": "siliconee seelant",
+    "expected_id": "P-0054",
+    "type": "typo"
+  },
+  {
+    "query": "cicular saw",
+    "expected_id": "P-0046",
+    "type": "typo"
+  },
+  {
+    "query": "anti-fog gogles",
+    "expected_id": "P-0051",
+    "type": "typo"
+  },
+  {
+    "query": "insulashun tape",
+    "expected_id": "P-0057",
+    "type": "typo"
+  },
+  {
+    "query": "torqe wrench",
+    "expected_id": "P-0043",
+    "type": "typo"
+  }
+]

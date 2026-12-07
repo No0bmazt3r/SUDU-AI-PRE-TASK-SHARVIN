@@ -38,7 +38,7 @@ def eval_catalog_baseline(pairs: List[Dict[str, str]]) -> Dict[str, Any]:
     svc = CatalogService()
     top1_ok = 0
     top5_ok = 0
-    failures: List[Dict[str, Any]] = []
+    results: List[Dict[str, Any]] = []
 
     for item in pairs:
         q = item["query"]
@@ -46,19 +46,17 @@ def eval_catalog_baseline(pairs: List[Dict[str, str]]) -> Dict[str, Any]:
         rows = svc.search(q, limit=63)
         ids = [r["id"] for r in rows]
         got = ids[0] if ids else None
-        if got == exp:
-            top1_ok += 1
-        else:
-            failures.append({"query": q, "expected": exp, "got": got})
-        if exp in ids[:5]:
-            top5_ok += 1
+        top1_ok += got == exp
+        top5_ok += exp in ids[:5]
+        results.append({"query": q, "expected": exp, "got": got, "ok": got == exp,
+                        "rank": ids.index(exp) + 1 if exp in ids else None})
 
     return {
         "name": "CatalogService.search (baseline)",
         "top1": top1_ok,
         "top5": top5_ok,
         "total": len(pairs),
-        "failures": failures,
+        "results": results,
     }
 
 
@@ -72,7 +70,7 @@ async def eval_hybrid(
     top5_ok = 0
     auto_selected = 0
     auto_selected_ok = 0
-    failures: List[Dict[str, Any]] = []
+    results: List[Dict[str, Any]] = []
     per_query: Dict[str, Dict[str, Any]] = {}
     latencies_ms: List[float] = []
 
@@ -93,21 +91,10 @@ async def eval_hybrid(
             if got == exp:
                 auto_selected_ok += 1
 
-        if got == exp:
-            top1_ok += 1
-        else:
-            failures.append(
-                {
-                    "query": q,
-                    "expected": exp,
-                    "got": got,
-                    "status": status,
-                    "top1_score": top1_score,
-                    "expected_rank": ids.index(exp) + 1 if exp in ids else None,
-                }
-            )
-        if exp in ids[:5]:
-            top5_ok += 1
+        top1_ok += got == exp
+        top5_ok += exp in ids[:5]
+        results.append({"query": q, "expected": exp, "got": got, "ok": got == exp, "status": status,
+                        "score": top1_score, "rank": ids.index(exp) + 1 if exp in ids else None})
 
         per_query[q] = {
             "expected": exp,
@@ -124,7 +111,7 @@ async def eval_hybrid(
         "total": len(pairs),
         "auto_selected": auto_selected,
         "auto_selected_ok": auto_selected_ok,
-        "failures": failures,
+        "results": results,
         "per_query": per_query,
         "latency_ms_p50": round(statistics.median(latencies_ms), 1),
         "latency_ms_max": round(max(latencies_ms), 1),
@@ -142,12 +129,17 @@ def print_report(res: Dict[str, Any]) -> None:
         )
     if "latency_ms_p50" in res:
         print(f"Search latency : p50 {res['latency_ms_p50']}ms, max {res['latency_ms_max']}ms")
-    print(f"Failing queries ({len(res['failures'])}):")
-    for f in res["failures"]:
-        extra = ""
-        if "status" in f:
-            extra = f" | status={f['status']} score={f['top1_score']} exp_rank={f['expected_rank']}"
-        print(f"  - {f['query']!r:38} expected={f['expected']} got={f['got']}{extra}")
+    fails = sum(not r["ok"] for r in res["results"])
+    print(f"Per query ({res['total'] - fails} pass, {fails} fail):")
+    names = {p["id"]: p["name"] for p in CatalogService().all_products()}
+    for r in res["results"]:
+        got = f"{r['got']} {names[r['got']][:22]}" if r["got"] else "nothing"
+        line = f"  {'PASS' if r['ok'] else 'FAIL'}  {r['query']!r:38} -> {got:31}"
+        if "status" in r:
+            line += f" {r['status']:20} score {r['score']:.2f}"
+        if not r["ok"]:
+            line += f"  (expected {r['expected']}, " + (f"at rank {r['rank']})" if r["rank"] else "not in results)")
+        print(line)
 
 
 async def main() -> None:

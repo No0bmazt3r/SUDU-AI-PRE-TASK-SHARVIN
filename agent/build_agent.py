@@ -54,6 +54,7 @@ def build_chat_model(
             api_key=api_key,
             temperature=temperature,
             stream_usage=True,  # token counts in the CLI while streaming
+            timeout=60,  # the client's default is no timeout: one stuck request would hang the turn
         )
     if prov not in {"local", "ollama"}:
         raise ValueError(f"AGENT_PROVIDER must be 'local' or 'cloud', got {prov!r}")
