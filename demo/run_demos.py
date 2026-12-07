@@ -1,7 +1,7 @@
 """Run the three required demo flows against the compiled agent and save transcripts.
 
 Usage:
-    AGENT_MODEL=qwen3:4b .venv/bin/python demo/run_demos.py
+    .venv/bin/python demo/run_demos.py
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from agent.build_agent import build_catalog_agent
+from agent.build_agent import build_catalog_agent, build_chat_model
 
 
 async def run_scenario(
@@ -76,9 +76,11 @@ async def run_scenario(
 
 
 async def main() -> None:
-    model_name = os.getenv("AGENT_MODEL", "qwen3:4b")
+    model_name = os.getenv("AGENT_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
     print(f"Building agent with model={model_name} (reasoning=False)...")
-    agent = build_catalog_agent()
+    llm = build_chat_model()
+    await llm.ainvoke("Reply with OK.")  # load the model first so turn timings aren't load time
+    agent = build_catalog_agent(model=llm)
 
     scenarios = [
         (
@@ -86,7 +88,7 @@ async def main() -> None:
             "demo-clarify-1",
             [
                 "I need a Cable Gland PG16",
-                "Option 2 please (P-0018), can you show me the full details?",
+                "2",
             ],
         ),
         (
@@ -103,8 +105,8 @@ async def main() -> None:
             "Demo 3: Graceful Error Handling",
             "demo-errors-3",
             [
-                "Get product details for P-9999",
                 "Add 0 of P-0001 to my shortlist",
+                "Get product details for P-9999",
             ],
         ),
     ]
@@ -112,7 +114,8 @@ async def main() -> None:
     sections = [
         "# Agent Demo Transcripts",
         "",
-        f"Generated live against `create_agent` + `{model_name}` (`reasoning=False`).",
+        f"Generated live by `demo/run_demos.py` against `create_agent` + `{model_name}` via Ollama, "
+        f"Kev reranker {'on' if os.getenv('KEV_ENABLED') == '1' else 'off'}. Tool results are the exact JSON the model received.",
         "",
     ]
     for title, tid, turns in scenarios:

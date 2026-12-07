@@ -4,7 +4,7 @@ Run before the search and live agent evals to record hardware/model throughput
 on the target machine (e.g. comparing against the RTX 3050 4GB baseline).
 
 Usage:
-    AGENT_MODEL=qwen3:4b .venv/bin/python scripts/benchmark_model.py
+    .venv/bin/python scripts/benchmark_model.py
 """
 
 from __future__ import annotations
@@ -138,7 +138,7 @@ def _check_tool_calling(base_url: str, model: str, *, think: bool) -> tuple[bool
 
 def main() -> int:
     base_url = os.getenv("AGENT_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
-    model = os.getenv("AGENT_MODEL", "qwen3:4b")
+    model = os.getenv("AGENT_MODEL", "qwen3:4b-instruct-2507-q4_K_M")
     think = os.getenv("AGENT_THINKING", "false").strip().lower() in {"1", "true", "yes"}
 
     print("=== Hardware & Ollama Environment ===")

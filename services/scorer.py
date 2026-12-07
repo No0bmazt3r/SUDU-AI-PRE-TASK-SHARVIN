@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Optional
 
@@ -15,9 +16,10 @@ from services.normalize import normalize_code, normalize_text, squash_alnum, tok
 class ScoringConfig:
     """Single source of truth for hybrid search weights and thresholds."""
 
-    w_kw: float = 0.45
-    w_sem: float = 0.55
-    w_kev: float = 0.0
+    # Tuned values (eval/run_eval.py "AFTER"); the "BEFORE" run uses w_kw=0.65, w_sem=0.35.
+    w_kw: float = 0.35
+    w_sem: float = 0.65
+    w_kev: float = 0.30  # only used when Kev is enabled AND answers; weights are re-normalized
     exact_bonus: float = 0.35
     agreement_bonus: float = 0.12
     placeholder_penalty: float = 0.30
@@ -91,6 +93,7 @@ class HybridSearchEngine:
             q_code
             and (
                 q_code == lex["code_norm"]
+                or q_code == product["id"].lower()  # models often search by the ID they saw
                 or q_norm == lex["name_norm"]
                 or (len(q_squash) >= 4 and q_squash in {lex["code_squash"], lex["name_squash"]})
             )
@@ -137,23 +140,22 @@ class HybridSearchEngine:
                 "suggested_categories": self.adapter.list_categories(),
             }
 
-        candidates = self.adapter.filter_by_category(self._products, category)
-        if not candidates:
-            return {
-                "status": "not_found",
-                "query": query,
-                "results": [],
-                "message": f"No products found in category {category!r}.",
-                "suggested_categories": self.adapter.list_categories(),
-            }
+        # The model fills `category` freely ("cable accessories"); an unknown category
+        # would wrongly turn a good search into not_found, so only filter on real ones.
+        candidates = self.adapter.filter_by_category(self._products, category) or self._products
 
+        timings: Dict[str, Any] = {}
+        t0 = time.perf_counter()
         sem_scores = await self.embedder.async_score_all(q)
+        t1 = time.perf_counter()
+        timings["semantic_ms"] = round((t1 - t0) * 1000, 1)
         kw_map: Dict[str, float] = {}
         exact_map: Dict[str, bool] = {}
         for p in candidates:
             kw, exact = self._keyword_score(q, p)
             kw_map[p["id"]] = kw
             exact_map[p["id"]] = exact
+        timings["keyword_ms"] = round((time.perf_counter() - t1) * 1000, 1)
 
         # Identify top-k lists per leg for agreement bonus
         top_kw_ids = {
@@ -173,8 +175,15 @@ class HybridSearchEngine:
         stage1_sorted = sorted(
             candidates,
             key=lambda p: -(cfg.w_kw * kw_map[p["id"]] + cfg.w_sem * sem_scores.get(p["id"], 0.0)),
-        )[:20]
+        )
+        t2 = time.perf_counter()
         kev_scores = await self.kev_client.rerank_candidates(q, stage1_sorted)
+        if not self.kev_client.enabled:
+            timings["kev"] = "off"
+        elif kev_scores is None:
+            timings["kev"] = f"failed, fell back ({self.kev_client.last_error})"
+        else:
+            timings["kev_ms"] = round((time.perf_counter() - t2) * 1000, 1)
         active_w_kev = cfg.w_kev if kev_scores is not None else 0.0
         # Re-normalize base weights if Kev is off
         base_sum = cfg.w_kw + cfg.w_sem + active_w_kev
@@ -216,6 +225,7 @@ class HybridSearchEngine:
             )
 
         scored.sort(key=lambda s: (-s.score, s.product["id"]))
+        timings["total_ms"] = round((time.perf_counter() - t0) * 1000, 1)
         viable = [s for s in scored if s.score >= cfg.min_score]
 
         if not viable:
@@ -230,13 +240,21 @@ class HybridSearchEngine:
                 ),
                 "suggested_categories": self.adapter.list_categories(),
                 "config": asdict(cfg),
+                "timings_ms": timings,
             }
 
         top1 = viable[0]
         runner_up = viable[1] if len(viable) > 1 else None
         lead = top1.score - (runner_up.score if runner_up else 0.0)
 
-        if top1.score >= cfg.t_high and (runner_up is None or lead >= cfg.margin):
+        # Same display name (P-0017/P-0018 "Cable Gland PG16") means the score alone can't
+        # tell them apart; found when Kev auto-selected the nylon gland at confidence 1.00.
+        twins = (
+            runner_up is not None
+            and normalize_text(top1.product["name"]) == normalize_text(runner_up.product["name"])
+            and normalize_code(q) != normalize_code(top1.product["code"])
+        )
+        if not twins and top1.score >= cfg.t_high and (runner_up is None or lead >= cfg.margin):
             status = "selected"
         else:
             status = "needs_clarification"
@@ -250,4 +268,5 @@ class HybridSearchEngine:
             "lead_margin": round(lead, 4),
             "embedding_backend": self.embedder.backend_name,
             "kev_used": kev_scores is not None,
+            "timings_ms": timings,
         }

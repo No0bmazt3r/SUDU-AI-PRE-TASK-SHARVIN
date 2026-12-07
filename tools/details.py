@@ -6,10 +6,12 @@ from typing import Annotated, Any, Dict
 
 from langchain.tools import InjectedToolCallId, tool
 from langchain_core.messages import ToolMessage
+from langgraph.prebuilt import InjectedState
 from langgraph.types import Command
 
 from catalog import ProductNotFound
 from services.catalog_adapter import CatalogAdapter
+from state.agent_state import id_is_grounded
 from tools.guard import enforce_char_limit, serialize_tool_payload
 
 
@@ -19,6 +21,7 @@ def build_details_tool(adapter: CatalogAdapter):
     @tool
     def get_product_details(
         product_id: str,
+        state: Annotated[Dict[str, Any], InjectedState] = None,  # type: ignore[assignment]
         tool_call_id: Annotated[str, InjectedToolCallId] = "",
     ) -> Command | Dict[str, Any]:
         """Get full details (price, stock, description, caveats) for one product ID."""
@@ -34,6 +37,19 @@ def build_details_tool(adapter: CatalogAdapter):
                     "message": (
                         f"Product ID '{pid}' was not found in the catalog. "
                         "Use search_products to find a valid product ID."
+                    ),
+                }
+            )
+
+        if not id_is_grounded(state, pid):
+            return enforce_char_limit(
+                {
+                    "status": "error",
+                    "error": "unverified_product_id",
+                    "product_id": pid,
+                    "message": (
+                        f"Product ID '{pid}' was not returned by a search and was not given by the user. "
+                        "Use search_products to find the product."
                     ),
                 }
             )

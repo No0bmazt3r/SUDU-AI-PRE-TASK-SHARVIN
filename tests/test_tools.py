@@ -6,6 +6,9 @@ import asyncio
 import json
 from typing import Any, List, Optional
 
+import pytest
+from pydantic import ValidationError
+
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -13,7 +16,9 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from agent.build_agent import build_catalog_agent
 from agent.prompts import CLARIFICATION_ADDENDUM
 from services.catalog_adapter import CatalogAdapter
+from services.kev_client import KEV_TOP_K, KevClient
 from services.scorer import HybridSearchEngine, ScoringConfig
+from state.agent_state import id_is_grounded
 from tools.details import build_details_tool
 from tools.guard import MAX_TOOL_OUTPUT_CHARS, enforce_char_limit
 from tools.search import build_search_tool
@@ -38,16 +43,36 @@ def test_details_tool_handles_long_row_and_not_found():
     adapter = CatalogAdapter()
     details_tool = build_details_tool(adapter)
 
-    cmd = details_tool.func(product_id="P-0061", tool_call_id="tc-1")
+    cmd = details_tool.func(product_id="P-0061", state={"seen_product_ids": ["P-0061"]}, tool_call_id="tc-1")
     msg = cmd.update["messages"][0]
     assert len(msg.content) <= MAX_TOOL_OUTPUT_CHARS
     parsed = json.loads(msg.content)
     assert parsed["status"] == "ok"
     assert parsed["product"]["id"] == "P-0061"
 
-    err = details_tool.func(product_id="P-9999", tool_call_id="tc-2")
+    err = details_tool.func(product_id="P-9999", state={}, tool_call_id="tc-2")
     assert err["status"] == "error"
     assert err["error"] == "product_not_found"
+
+    # Real id the model made up (never searched, never typed by the user) is refused
+    made_up = details_tool.func(product_id="P-0002", state={"messages": []}, tool_call_id="tc-3")
+    assert made_up["error"] == "unverified_product_id"
+
+    # Same id typed by the user is fine
+    typed = details_tool.func(
+        product_id="P-0002",
+        state={"messages": [HumanMessage(content="details for p-0002 please")]},
+        tool_call_id="tc-4",
+    )
+    assert json.loads(typed.update["messages"][0].content)["product"]["id"] == "P-0002"
+
+
+def test_id_is_grounded():
+    assert id_is_grounded({"seen_product_ids": ["P-0001"]}, "P-0001")
+    assert id_is_grounded({"messages": [HumanMessage(content="add 3 of P-0053")]}, "P-0053")
+    assert not id_is_grounded({"messages": [HumanMessage(content="add 3 of P-00531")]}, "P-0053")
+    assert not id_is_grounded({"messages": [AIMessage(content="maybe P-0053?")]}, "P-0053")
+    assert not id_is_grounded(None, "P-0053")
 
 
 def test_shortlist_tools_validation_merge_replace_and_null_price():
@@ -62,7 +87,7 @@ def test_shortlist_tools_validation_merge_replace_and_null_price():
         tool_call_id="tc-1",
     )
     assert inv["status"] == "error"
-    assert inv["error"] == "unverified_or_unknown_product"
+    assert inv["error"] == "product_not_found"
 
     # Reject real ID never seen in conversation
     unseen = add_tool.func(
@@ -72,7 +97,7 @@ def test_shortlist_tools_validation_merge_replace_and_null_price():
         tool_call_id="tc-2",
     )
     assert unseen["status"] == "error"
-    assert unseen["error"] == "unverified_or_unknown_product"
+    assert unseen["error"] == "unverified_product_id"
 
     # Reject invalid quantities
     for bad_qty in (0, -3, 1.5, True, 999999):
@@ -114,6 +139,49 @@ def test_shortlist_tools_validation_merge_replace_and_null_price():
         tool_call_id="tc-4",
     )
     assert "__replace__" in cmd_rep.update["shortlist"]
+
+
+def test_quantity_through_real_tool_schema():
+    """The agent calls tools through their pydantic schema, not .func, so test that path."""
+    add_tool, _ = build_shortlist_tools(CatalogAdapter())
+
+    def call(qty):
+        return add_tool.invoke(
+            {
+                "type": "tool_call",
+                "id": "tc",
+                "name": "add_to_shortlist",
+                "args": {"product_id": "P-0001", "quantity": qty, "state": {"seen_product_ids": ["P-0001"]}},
+            }
+        )
+
+    for bad in (0, -3):
+        assert json.loads(call(bad).content)["error"] == "invalid_quantity"
+    with pytest.raises(ValidationError):  # ToolNode turns this into an error message for the model
+        call(1.5)
+
+
+def test_big_shortlist_fits_cap_as_actually_sent():
+    """ToolNode serializes dict results with json.dumps(ensure_ascii=False); measure exactly that."""
+    adapter = CatalogAdapter()
+    _, get_tool = build_shortlist_tools(adapter)
+    items = [
+        {**{k: p[k] for k in ("id", "name", "price", "currency", "uom")}, "code": p["code"].strip(), "quantity": 2}
+        for p in adapter.all_products()[:20]
+    ]
+    out = get_tool.func(state={"shortlist": items})
+    assert len(json.dumps(out, ensure_ascii=False)) <= MAX_TOOL_OUTPUT_CHARS
+    assert out["item_count"] == 20  # count stays honest even if the item list is trimmed
+
+
+def test_kev_payload_matches_system_one_protocol():
+    rows = CatalogAdapter().all_products()
+    payload = KevClient.build_payload("kev:0.8b-q8_0", "elcb", rows)
+    q = payload["questions"]["match"]
+    assert q["type"] == "choice"
+    assert list(q["criteria"])[:2] == ["P-0001", "P-0002"]  # ids, not names (names collide)
+    assert "none" in q["criteria"]
+    assert len(q["criteria"]) == KEV_TOP_K + 1
 
 
 def test_async_search_tool_selected_and_clarification():
@@ -191,3 +259,24 @@ def test_create_agent_and_clarification_middleware():
     assert "[ACTIVE CLARIFICATION TURN]" not in fake.recorded_system_prompts[0]
     assert CLARIFICATION_ADDENDUM.strip() in fake.recorded_system_prompts[1]
     assert len(out.get("seen_product_ids", [])) >= 2
+
+
+class _LazyFakeChatModel(_RecordingFakeChatModel):
+    """Answers in plain text unless the middleware's reminder is the last message."""
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        last = messages[-1]
+        if isinstance(last, HumanMessage) and str(last.content).startswith("[app reminder"):
+            ai = AIMessage(content="", tool_calls=[{"id": "call_r", "name": "get_shortlist", "args": {}}])
+        elif isinstance(last, ToolMessage):
+            ai = AIMessage(content="Your shortlist is empty.")
+        else:
+            ai = AIMessage(content="Your shortlist is empty.")  # made up, no tool called
+        return ChatResult(generations=[ChatGeneration(message=ai)])
+
+
+def test_middleware_retries_when_model_skips_tools():
+    agent = build_catalog_agent(model=_LazyFakeChatModel(), use_checkpointer=False)
+    out = asyncio.run(agent.ainvoke({"messages": [HumanMessage(content="show my shortlist")]}))
+    assert any(isinstance(m, ToolMessage) for m in out["messages"])  # the tool really ran
+    assert not any(str(m.content).startswith("[app reminder") for m in out["messages"])  # nudge not saved

@@ -64,6 +64,8 @@ def build_search_tool(engine: HybridSearchEngine):
         _ = state  # available via InjectedState for context if needed
         res = await engine.search(query, category=category)
         status = res["status"]
+        # artifact is kept on the ToolMessage for the CLI but never sent to the model
+        artifact = {"status": status, "timings_ms": res.get("timings_ms", {})}
 
         if status == "selected":
             top: ScoredProduct = res["selected"]
@@ -85,7 +87,7 @@ def build_search_tool(engine: HybridSearchEngine):
                 update={
                     "selected_product": selected_record,
                     "seen_product_ids": [selected_record["id"]],
-                    "messages": [ToolMessage(content=content, tool_call_id=tool_call_id)],
+                    "messages": [ToolMessage(content=content, tool_call_id=tool_call_id, artifact=artifact)],
                 }
             )
 
@@ -108,8 +110,9 @@ def build_search_tool(engine: HybridSearchEngine):
             content = serialize_tool_payload(payload)
             return Command(
                 update={
+                    "selected_product": None,  # previous selection no longer applies
                     "seen_product_ids": seen_ids,
-                    "messages": [ToolMessage(content=content, tool_call_id=tool_call_id)],
+                    "messages": [ToolMessage(content=content, tool_call_id=tool_call_id, artifact=artifact)],
                 }
             )
 
@@ -123,7 +126,8 @@ def build_search_tool(engine: HybridSearchEngine):
         content = serialize_tool_payload(payload)
         return Command(
             update={
-                "messages": [ToolMessage(content=content, tool_call_id=tool_call_id)],
+                "selected_product": None,
+                "messages": [ToolMessage(content=content, tool_call_id=tool_call_id, artifact=artifact)],
             }
         )
 

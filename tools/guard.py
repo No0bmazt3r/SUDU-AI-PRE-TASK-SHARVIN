@@ -10,7 +10,9 @@ MAX_TOOL_OUTPUT_CHARS = 2000
 
 
 def _dumps(payload: Dict[str, Any]) -> str:
-    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    # Same call ToolNode uses on dict results (langgraph/prebuilt/tool_node.py,
+    # msg_content_output), so what we measure is exactly what the model receives.
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def _trim_descriptions(obj: Any, max_len: int) -> None:

@@ -11,7 +11,7 @@ from langgraph.types import Command
 
 from catalog import ProductNotFound
 from services.catalog_adapter import CatalogAdapter
-from state.agent_state import REPLACE_SHORTLIST_KEY
+from state.agent_state import REPLACE_SHORTLIST_KEY, id_is_grounded
 from tools.guard import enforce_char_limit, serialize_tool_payload
 
 MAX_QUANTITY_PER_CALL = 100_000
@@ -55,29 +55,6 @@ def build_shortlist_tools(adapter: CatalogAdapter):
                 }
             )
 
-        seen_ids = set((state or {}).get("seen_product_ids") or [])
-        if pid not in seen_ids:
-            # Verify whether it's an invented ID vs an unsearched real ID
-            try:
-                adapter.get_product(pid)
-                msg = (
-                    f"Product ID '{pid}' has not been retrieved in this conversation yet. "
-                    "Call search_products or get_product_details first before adding it."
-                )
-            except ProductNotFound:
-                msg = (
-                    f"Product ID '{pid}' does not exist in the catalog. "
-                    "Use search_products to find a valid product first."
-                )
-            return enforce_char_limit(
-                {
-                    "status": "error",
-                    "error": "unverified_or_unknown_product",
-                    "product_id": pid,
-                    "message": msg,
-                }
-            )
-
         try:
             row = adapter.get_product(pid)
         except ProductNotFound:
@@ -86,7 +63,22 @@ def build_shortlist_tools(adapter: CatalogAdapter):
                     "status": "error",
                     "error": "product_not_found",
                     "product_id": pid,
-                    "message": f"Product ID '{pid}' was not found in the catalog.",
+                    "message": (
+                        f"Product ID '{pid}' does not exist in the catalog. "
+                        "Use search_products to find a valid product first."
+                    ),
+                }
+            )
+        if not id_is_grounded(state, pid):
+            return enforce_char_limit(
+                {
+                    "status": "error",
+                    "error": "unverified_product_id",
+                    "product_id": pid,
+                    "message": (
+                        f"Product ID '{pid}' was not returned by a search and was not given by the user. "
+                        "Use search_products to find the product."
+                    ),
                 }
             )
 

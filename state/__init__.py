@@ -3,6 +3,7 @@ from state.agent_state import (
     CatalogAgentState,
     ShortlistReplace,
     add_shortlist_items,
+    id_is_grounded,
     merge_seen_product_ids,
 )
 
@@ -11,5 +12,6 @@ __all__ = [
     "REPLACE_SHORTLIST_KEY",
     "ShortlistReplace",
     "add_shortlist_items",
+    "id_is_grounded",
     "merge_seen_product_ids",
 ]

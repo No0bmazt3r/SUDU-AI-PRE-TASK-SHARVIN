@@ -9,6 +9,10 @@ from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.memory import InMemorySaver
 
+# Non-thinking Qwen3 build. Plain `qwen3:4b` on Ollama now resolves to the 2507 *thinking*
+# model, which ignores think=false and leaks ~400 tokens of reasoning into every reply.
+DEFAULT_OLLAMA_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
+
 from agent.middleware import ClarificationGuardMiddleware
 from agent.prompts import SYSTEM_PROMPT
 from services.catalog_adapter import CatalogAdapter
@@ -41,10 +45,14 @@ def build_chat_model(
 
     thinking = os.getenv("AGENT_THINKING", "false").strip().lower() in {"1", "true", "yes"}
     return ChatOllama(
-        model=model_name or os.getenv("AGENT_MODEL", "qwen3:4b"),
+        model=model_name or os.getenv("AGENT_MODEL", DEFAULT_OLLAMA_MODEL),
         base_url=base_url or os.getenv("AGENT_BASE_URL", "http://127.0.0.1:11434"),
         temperature=temperature,
         reasoning=thinking,
+        # Ollama defaults to a 4096-token window and silently cuts the *start* of the
+        # prompt (our system prompt) once a conversation grows past it; turns here are
+        # already ~2-6k tokens. 8192 fits next to Kev-0.8B on an 8 GB GPU.
+        num_ctx=int(os.getenv("AGENT_NUM_CTX", "8192")),
     )
 
 
@@ -59,7 +67,7 @@ def build_catalog_agent(
     adapter = CatalogAdapter()
     engine = HybridSearchEngine(
         adapter=adapter,
-        config=scoring_config or ScoringConfig(w_kw=0.35, w_sem=0.65),
+        config=scoring_config or ScoringConfig(),
     )
 
     search_products = build_search_tool(engine)

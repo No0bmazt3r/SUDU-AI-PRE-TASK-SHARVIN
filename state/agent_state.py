@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Annotated, Any, Dict, List, Optional
 from typing_extensions import NotRequired
 
 from langchain.agents import AgentState
+from langchain_core.messages import HumanMessage
 
 
 REPLACE_SHORTLIST_KEY = "__replace__"
@@ -102,6 +104,21 @@ def merge_seen_product_ids(
                 seen.append(pid)
                 known.add(pid)
     return seen
+
+
+def id_is_grounded(state: Optional[Dict[str, Any]], product_id: str) -> bool:
+    """True if ``product_id`` came from a tool result or was typed by the user.
+
+    Anything else is an id the model made up, even if it happens to exist.
+    """
+    state = state or {}
+    if product_id in (state.get("seen_product_ids") or []):
+        return True
+    pattern = re.compile(rf"(?<![\w-]){re.escape(product_id)}(?![\w-])", re.IGNORECASE)
+    return any(
+        isinstance(m, HumanMessage) and pattern.search(str(m.content))
+        for m in state.get("messages") or []
+    )
 
 
 class CatalogAgentState(AgentState):

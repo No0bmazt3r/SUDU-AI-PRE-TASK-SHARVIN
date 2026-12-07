@@ -1,238 +1,259 @@
 # Product Catalog Research Agent
 
-An agentic product-search, clarification, and shortlist assistant built on top of the read-only `CatalogService` starter kit using **LangChain `1.0.4`** (`create_agent`) and **LangGraph `1.0.3`**.
+A product-search, clarification and shortlist agent built with `create_agent` from
+`langchain.agents` (`langchain==1.0.4`, `langgraph==1.0.3`) on top of the read-only
+`CatalogService` starter kit. Runs fully local on Ollama.
 
----
+- Write-up: [`WRITEUP.md`](WRITEUP.md)
+- Demo transcripts: [`demo/transcripts.md`](demo/transcripts.md)
 
-## 📁 Repository Structure
+`catalog/service.py`, `data/products.json` and `eval/queries.json` are byte-identical to the
+starter kit (commit `99705fa`). All workarounds live in my own layer.
 
-```
-product-catalog-agent/
-│
-├── starter-kit/                    # 📦 Original files from Sudu AI team (UNTOUCHED)
-│   ├── PLAN.md                     # Project plan and grading lens
-│   ├── README.md                   # Team's original README
-│   ├── requirements.txt            # Pinned dependencies
-│   ├── pyproject.toml              # Pytest configuration
-│   ├── TASK_BRIEF.md               # User prompt / task brief
-│   ├── REPO_CONTEXT.md             # Repository context document
-│   ├── main.py                     # Interactive CLI runner (pre-existing)
-│   ├── .gitignore                  # Git ignore rules
-│   ├── .gitattributes              # Git attributes
-│   ├── catalog/                    # Read-only CatalogService API
-│   │   └── service.py
-│   ├── data/                       # Read-only product catalog
-│   │   └── products.json
-│   └── eval/                       # Read-only evaluation queries
-│       └── queries.json
-│
-├── agent/                          # AI agent implementation
-│   ├── prompts.py                  # System prompt + clarification addendum
-│   ├── middleware.py               # ClarificationGuardMiddleware
-│   ├── build_agent.py              # create_agent assembly
-│   └── __init__.py
-│
-├── services/                       # Hybrid search and scoring services
-│   ├── normalize.py                # Text, SKU, unit normalization (6mm <-> 6.0mm)
-│   ├── catalog_adapter.py          # Category filter, stub detection, caveats
-│   ├── embeddings.py               # CPU dense embeddings (bge-small-en-v1.5)
-│   ├── kev_client.py               # Optional HTTP reranker client (falls back silently)
-│   └── scorer.py                   # HybridSearchEngine + ScoringConfig
-│
-├── tools/                          # The four required tools
-│   ├── guard.py                    # 2,000-char JSON limit enforcement
-│   ├── search.py                   # Async search_products tool
-│   ├── details.py                  # get_product_details with null/stock caveats
-│   └── shortlist.py                # add_to_shortlist & get_shortlist
-│
-├── state/                          # State management
-│   ├── agent_state.py              # AgentState + add_shortlist_items reducer
-│   └── __init__.py
-│
-├── scripts/                        # Utility scripts
-│   ├── setup-environment-linux.sh  # Linux: Python, Node, Ollama setup
-│   ├── setup-environment-windows.bat  # Windows: same checks
-│   ├── probe_catalog_service.py    # Reproduces CatalogService bugs & data traps
-│   ├── setup_for_eval.py           # Environment prep (RTX 3050-friendly)
-│   ├── run_friend_eval.py          # Hybrid eval benchmark (baseline + before/after tuning)
-│   └── benchmark_model.py          # Local Ollama model benchmarking
-│
-├── tests/                          # Unit & integration tests
-│   ├── test_reducer.py             # add_shortlist_items unit tests
-│   ├── test_normalize.py           # Normalize function tests
-│   └── test_tools.py               # Tool tests
-│
-└── demo/                           # Demo scenarios
-    ├── run_demos.py                # Runs all 3 demo scenarios live
-    └── transcripts.md              # Captured live demo transcripts
-```
+## Layout
 
----
+| Path | What's in it |
+|---|---|
+| `state/agent_state.py` | `CatalogAgentState`, the `add_shortlist_items` reducer (append, merge by id, sum quantities, `__replace__`), `seen_product_ids` reducer, `id_is_grounded` |
+| `services/normalize.py` | dash/whitespace/case, `6mm`↔`6.0mm`, `wd40`↔`WD-40`, `Electrical`↔`Electricals` |
+| `services/catalog_adapter.py` | category filter (the service's is a no-op), stub detection, stock/price caveats, description de-dup |
+| `services/embeddings.py` | `BAAI/bge-small-en-v1.5` on CPU via fastembed, cached; TF-IDF fallback |
+| `services/kev_client.py` | optional Kev decision-model reranker (System One protocol), off by default |
+| `services/scorer.py` | hybrid scoring, `ScoringConfig` (all weights/thresholds), decision rule, timings |
+| `tools/` | async `search_products`, `get_product_details`, `add_to_shortlist`, `get_shortlist`, 2,000-char `guard` |
+| `agent/` | system prompt, middleware (`wrap_model_call`), `create_agent` assembly |
+| `eval/run_eval.py` | baseline vs before/after tuning, failing query names, per-query diff |
+| `scripts/probe_catalog_service.py` | reproduces the `CatalogService` bugs and data issues |
+| `scripts/benchmark_model.py` | latency / tokens-per-second / tool-calling check for an Ollama model |
+| `demo/run_demos.py` | runs the 3 demo scenarios live and writes `demo/transcripts.md` |
+| `main.py` | interactive CLI |
 
-## 🎯 Goal
+## Setup
 
-Build ONE agent with `create_agent` (from `langchain.agents`) that:
-- Searches a 63-product catalog
-- Handles ambiguous queries via a tool-owned clarification flow
-- Maintains a shortlist across turns
-
-Reviewers grade **judgment, not volume**: honest eval numbers, bugs found in `CatalogService`, explainable scoring formula, and honest answers about holes.
-
-**Time budget**: about one working day.
-
----
-
-## ⚙️ Key Constraints (do not violate)
-
-- Pin exactly: `langchain==1.0.4`, `langgraph==1.0.3`
-- Use `create_agent` from `langchain.agents`. **Do NOT use `create_react_agent`**
-- **Do NOT edit `data/products.json` or `catalog/service.py`**. These are third-party APIs.
-- Required agent features: system prompt governing tool selection; four tools; custom state reducer; at least one middleware wrapping the model call; at least one genuinely async tool
-- Tools use `InjectedState` where they read state. Tools return `Dict[str, Any]` or a LangGraph `Command`.
-- **Every tool result must serialize to <= 2,000 characters.** Enforce with a final guard.
-- Code in separate modules: state, tools, agent, services.
-- **Kev is optional**: System must work with Kev OFF. If Kev is unreachable, silently fall back to keyword + embeddings.
-- Keep LLM calls per turn low (one to choose a tool, one for the reply).
-
----
-
-## 📦 Starter Kit Integrity
-
-`catalog/service.py`, `data/products.json`, and `eval/queries.json` are **untouched**. All normalization, category filtering, hybrid ranking, state management, and error handling live in the agent layer above.
-
----
-
-## 🛠️ Setup
-
-Python **3.10+** is required.
+Python 3.10+ (tested on 3.12) and [Ollama](https://ollama.com).
 
 ```bash
-# 1. Clone and enter the repo
-git clone <your-repo-url>
-cd product-catalog-agent
-
-# 2. Run the setup script for your OS
-# Linux:
-bash scripts/setup-environment-linux.sh
-# Windows:
-scripts/setup-environment-windows.bat
-
-# 3. Or manual setup
 python -m venv .venv
-source .venv/bin/activate   # Windows: .venv\Scripts\activate
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+
+ollama pull qwen3:4b-instruct-2507-q4_K_M   # chat model (2.5 GB)
+ollama pull kev:0.8b-q8_0                   # optional reranker (812 MB)
 ```
 
----
+The first run downloads the `bge-small-en-v1.5` embedding model (~70 MB) into `.cache/`.
+Without internet it falls back to TF-IDF and the eval prints `Embedding backend: tfidf_fallback`
+(the numbers in the write-up are with fastembed).
 
-## 🦙 Model Configuration
+**Use the instruct model.** Plain `qwen3:4b` on Ollama is the 2507 *thinking* build: it
+ignores `think=false` and puts ~400 tokens of reasoning into every reply (6.0 s vs 0.42 s
+for the same tool call on my machine).
 
-By default, the agent uses a local Ollama model with Qwen3 thinking disabled (`reasoning=False` on `ChatOllama`), while keeping embeddings on **CPU** (`BAAI/bge-small-en-v1.5` via `fastembed`) so GPU VRAM is reserved for the chat model.
+### Configuration (env vars)
+
+| Var | Default | |
+|---|---|---|
+| `AGENT_MODEL` | `qwen3:4b-instruct-2507-q4_K_M` | any Ollama model with tool calling |
+| `AGENT_BASE_URL` | `http://127.0.0.1:11434` | |
+| `AGENT_NUM_CTX` | `8192` | Ollama's default 4096 silently drops the system prompt in longer chats |
+| `AGENT_PROVIDER` | `ollama` | `openai` uses `ChatOpenAI` (`OPENAI_API_KEY`, `OPENAI_BASE_URL`) |
+| `KEV_ENABLED` | `0` | `1` turns on the Kev reranker |
+| `KEV_MODEL` / `KEV_BASE_URL` | `kev:0.8b-q8_0` / Ollama | also works against `kev.serve` on port 8009 |
+
+## Run
 
 ```bash
-# Default local Ollama setup
-export AGENT_PROVIDER=ollama
-export AGENT_MODEL=qwen3:1.7b         # or qwen3:4b on tighter VRAM
-export AGENT_BASE_URL=http://127.0.0.1:11434
-export AGENT_THINKING=false
-
-# Optional OpenAI-compatible API fallback
-# export AGENT_PROVIDER=openai
-# export AGENT_MODEL=gpt-4o-mini
-# export OPENAI_API_KEY=...
+python scripts/probe_catalog_service.py   # what I verified about CatalogService
+pytest -q                                 # 20 tests, no Ollama needed
+python eval/run_eval.py                   # search eval, no LLM needed (KEV_ENABLED=1 to include Kev)
+python demo/run_demos.py                  # 3 demo flows -> demo/transcripts.md
+python main.py                            # interactive CLI
 ```
 
-**Important**: My laptop has an **RTX 3050 (4GB VRAM)** which cannot run the full eval pipeline involving qwen3:1.7B + Kev reranker simultaneously. I am testing with another laptop (friend's machine) with better GPU resources.
+### The CLI
 
-- **Scripts provided**:
-  - `scripts/setup_for_eval.py` — prepares the environment on any machine, notes VRAM limitations
-  - `scripts/run_friend_eval.py` — runs the full hybrid eval benchmark on a machine with sufficient VRAM, or on a friend's laptop
+Replies stream as they're generated, and every turn shows what the agent actually did:
 
----
-
-## 📊 Available Commands
-
-```bash
-# 1. Probe the third-party CatalogService
-python scripts/probe_catalog_service.py
-
-# 2. Run Unit & Integration Tests
-pytest -v
-
-# 3. Run the 20-Query Search Evaluation
-python eval/run_eval.py
-
-# 4. Run the Live Demo Scenarios
-python demo/run_demos.py
-
-# 5. Interactive CLI
-python main.py
-
-# 6. Benchmark the model
-AGENT_MODEL=qwen3:1.7b python scripts/benchmark_model.py
+```
+You › hex bolt m12 50
+  ⚙ search_products(query='hex bolt m12 50')  model 733ms · 749→34 tok
+  ↳ selected P-0001 Hex Bolt M12 x 50mm (confidence 0.95)  tool 177ms (semantic 19ms · keyword 0ms · kev 155ms)
+Agent › Product found: Hex Bolt M12 x 50mm (ID: P-0001) ...
+  ─ turn 2.40s · model 2 call(s) 2.22s · tools 177ms · tokens 1868→111
 ```
 
----
+- `⚙` a tool call the model made, and how long that model call took
+- `↳` / `✗` the tool's result (or error), with the search broken into semantic / keyword / Kev time
+- `↻` the model answered without calling a tool, so the middleware asked again
+- a reply with no `⚙` line above it did **not** touch the catalog or the shortlist
 
-## 📝 Write-up Scaffold
+Commands (answered locally, no model call): `/tools`, `/shortlist` (straight from agent
+state), `/state`, `/raw` (show the exact tool JSON), `/reset`, `/quit`.
 
-The write-up follows `PLAN.md §9` with `[HUMAN: fill]` placeholders for:
+## Benchmarks (full output)
 
-1. **Scoring formula** — weights, thresholds, why, trade-off, when auto-select goes wrong
-2. **CatalogService verification** — table from §2.1 with how each bug was found
-3. **Eval numbers** — before/after plus failing query names
-4. **Invented product_id hole** — what stops it ( §5.4) and what does not
-5. **One improvement** — e.g. scaling to 1,000-10,000+ products
+All runs on an RTX 5050 Laptop GPU (8 GB), 16-core CPU, Ollama 0.40.16, 2026-12-07.
+Summary tables and analysis are in [`WRITEUP.md`](WRITEUP.md) §3.
 
----
+### Search eval, Kev off (`python eval/run_eval.py`)
 
-## 🚀 Usage Workflow
+The tuning change is the BEFORE → AFTER weight swap; everything else in `ScoringConfig` is identical.
 
-### First Time Setup
+```
+=== CatalogService.search (baseline) ===
+Top-1 accuracy : 10/20
+Recall@5       : 12/20
+Failing queries (10):
+  - 'armoured cable 6mm'                   expected=P-0022 got=P-0013
+  - 'TORQMAX'                              expected=P-0043 got=P-0042
+  - 'wd40'                                 expected=P-0055 got=None
+  - 'elcb'                                 expected=P-0026 got=None
+  - 'hard hat with vents'                  expected=P-0049 got=P-0016
+  - 'rust loosener can'                    expected=P-0055 got=P-0061
+  - 'disposable hand protection'           expected=P-0050 got=P-0029
+  - 'fluorescent worker jacket'            expected=P-0052 got=None
+  - 'spike arrestor for switchboard'       expected=P-0029 got=P-0002
+  - 'dynabolt'                             expected=P-0007 got=None
 
-```bash
-# Run the Linux setup script (or Windows equivalent)
-bash scripts/setup-environment-linux.sh
+Embedding backend: fastembed
+Kev reranker     : off (set KEV_ENABLED=1)
 
-# This will:
-#   - Check/install Python, Node.js, Ollama
-#   - Set up .venv virtual environment
-#   - Install Python dependencies from requirements.txt
-#   - Note VRAM limitations for RTX 3050
+=== HybridSearchEngine BEFORE (w_kw=0.65, w_sem=0.35) ===
+Top-1 accuracy : 13/20
+Recall@5       : 13/20
+Auto-selected  : 10/10 correct (10/20 queries auto-selected)
+Search latency : p50 7.3ms, max 10.9ms
+Failing queries (7):
+  - 'elcb'                                 expected=P-0026 got=None | status=not_found score=0.0 exp_rank=None
+  - 'hard hat with vents'                  expected=P-0049 got=P-0051 | status=needs_clarification score=0.4519 exp_rank=None
+  - 'rust loosener can'                    expected=P-0055 got=None | status=not_found score=0.0 exp_rank=None
+  - 'disposable hand protection'           expected=P-0050 got=P-0029 | status=needs_clarification score=0.4166 exp_rank=None
+  - 'fluorescent worker jacket'            expected=P-0052 got=None | status=not_found score=0.0 exp_rank=None
+  - 'spike arrestor for switchboard'       expected=P-0029 got=None | status=not_found score=0.0 exp_rank=None
+  - 'dynabolt'                             expected=P-0007 got=None | status=not_found score=0.0 exp_rank=None
 
-# Start Ollama if not running
-ollama serve
+=== HybridSearchEngine AFTER  (w_kw=0.35, w_sem=0.65) ===
+Top-1 accuracy : 16/20
+Recall@5       : 18/20
+Auto-selected  : 10/10 correct (10/20 queries auto-selected)
+Search latency : p50 8.1ms, max 9.7ms
+Failing queries (4):
+  - 'hard hat with vents'                  expected=P-0049 got=P-0051 | status=needs_clarification score=0.5793 exp_rank=2
+  - 'rust loosener can'                    expected=P-0055 got=P-0037 | status=needs_clarification score=0.3975 exp_rank=31
+  - 'disposable hand protection'           expected=P-0050 got=P-0029 | status=needs_clarification score=0.4879 exp_rank=2
+  - 'dynabolt'                             expected=P-0007 got=P-0009 | status=needs_clarification score=0.4119 exp_rank=24
 
-# Pull the required model
-ollama pull qwen3:1.7b
-
-# Verify the environment works
-python scripts/probe_catalog_service.py
+=== Per-query diff (BEFORE -> AFTER) ===
+  'elcb'                                 BEFORE=(None, ok=False, not_found) -> AFTER=(P-0026, ok=True, needs_clarification)
+  'rust loosener can'                    BEFORE=(None, ok=False, not_found) -> AFTER=(P-0037, ok=False, needs_clarification)
+  'fluorescent worker jacket'            BEFORE=(None, ok=False, not_found) -> AFTER=(P-0052, ok=True, needs_clarification)
+  'spike arrestor for switchboard'       BEFORE=(None, ok=False, not_found) -> AFTER=(P-0029, ok=True, needs_clarification)
+  'dynabolt'                             BEFORE=(None, ok=False, not_found) -> AFTER=(P-0009, ok=False, needs_clarification)
 ```
 
-### Running the Agent
+### Search eval, Kev on (`KEV_ENABLED=1 python eval/run_eval.py`)
 
-```bash
-# Activate venv
-source .venv/bin/activate
+Baseline section is identical to the run above and omitted.
 
-# Run the probet to verify CatalogService behavior
-python scripts/probe_catalog_service.py
+```
+Kev reranker     : ON (kev:0.8b-q8_0)
 
-# Run the eval benchmark (baseline + before/after tuning)
-python scripts/run_friend_eval.py
+=== HybridSearchEngine BEFORE (w_kw=0.65, w_sem=0.35) ===
+Top-1 accuracy : 14/20
+Recall@5       : 15/20
+Auto-selected  : 12/12 correct (12/20 queries auto-selected)
+Search latency : p50 152.3ms, max 183.1ms
+Failing queries (6):
+  - 'elcb'                                 expected=P-0026 got=None | status=not_found score=0.0 exp_rank=None
+  - 'hard hat with vents'                  expected=P-0049 got=P-0051 | status=needs_clarification score=0.3819 exp_rank=2
+  - 'rust loosener can'                    expected=P-0055 got=None | status=not_found score=0.0 exp_rank=None
+  - 'disposable hand protection'           expected=P-0050 got=P-0029 | status=needs_clarification score=0.3231 exp_rank=None
+  - 'fluorescent worker jacket'            expected=P-0052 got=None | status=not_found score=0.0 exp_rank=None
+  - 'dynabolt'                             expected=P-0007 got=None | status=not_found score=0.0 exp_rank=None
 
-# Or run the original eval (may be limited on RTX 3050)
-python eval/run_eval.py
+=== HybridSearchEngine AFTER  (w_kw=0.35, w_sem=0.65) ===
+Top-1 accuracy : 16/20
+Recall@5       : 18/20
+Auto-selected  : 12/12 correct (12/20 queries auto-selected)
+Search latency : p50 151.5ms, max 167.1ms
+Failing queries (4):
+  - 'hard hat with vents'                  expected=P-0049 got=P-0051 | status=needs_clarification score=0.4844 exp_rank=2
+  - 'rust loosener can'                    expected=P-0055 got=P-0037 | status=needs_clarification score=0.3167 exp_rank=None
+  - 'disposable hand protection'           expected=P-0050 got=P-0029 | status=needs_clarification score=0.378 exp_rank=2
+  - 'dynabolt'                             expected=P-0007 got=P-0002 | status=needs_clarification score=0.3546 exp_rank=None
+
+=== Per-query diff (BEFORE -> AFTER) ===
+  'elcb'                                 BEFORE=(None, ok=False, not_found) -> AFTER=(P-0026, ok=True, needs_clarification)
+  'rust loosener can'                    BEFORE=(None, ok=False, not_found) -> AFTER=(P-0037, ok=False, needs_clarification)
+  'fluorescent worker jacket'            BEFORE=(None, ok=False, not_found) -> AFTER=(P-0052, ok=True, needs_clarification)
+  'dynabolt'                             BEFORE=(None, ok=False, not_found) -> AFTER=(P-0002, ok=False, needs_clarification)
 ```
 
-### Running Demos
+### Search time per stage (median over the 20 eval queries)
 
-```bash
-python demo/run_demos.py
+| | semantic | keyword | Kev | total |
+|---|---|---|---|---|
+| Kev off | 5.5 ms | 1.0 ms | — | 7.4 ms |
+| Kev on (warm) | 6.9 ms | 1.0 ms | 153.6 ms | 161.8 ms |
+
+`CatalogService.search` (baseline) takes 0.02 ms p50: it's a plain token-set lookup.
+
+### Chat model (`AGENT_MODEL=<model> python scripts/benchmark_model.py`)
+
+`qwen3:4b-instruct-2507-q4_K_M` (the default). The 24.9 s warm-up is loading the model into VRAM.
+
+```
+=== Hardware & Ollama Environment ===
+CPU cores    : 16
+GPU          : NVIDIA GeForce RTX 5050 Laptop GPU, 8151 MiB, 388 MiB
+Ollama URL   : http://127.0.0.1:11434
+Model        : qwen3:4b-instruct-2507-q4_K_M (thinking=False)
+Pulled models: ['qwen3:4b-instruct-2507-q4_K_M', 'kev:0.8b-q8_0', 'qwen3:4b', 'qwen3:1.7b', 'qwen3-embedding:0.6b', 'embeddinggemma:latest', 'gemma3:1b', 'phi3:mini']
+
+=== Warm-up Call ===
+Warm-up: total=24.859s, ttft=24.827s
+
+=== Latency & Throughput Benchmark (3 prompts) ===
+  Prompt 1: ttft=0.051s | total=0.570s | tokens=37 | speed=71.22 tok/s
+  Prompt 2: ttft=0.065s | total=0.715s | tokens=41 | speed=63.09 tok/s
+  Prompt 3: ttft=0.076s | total=1.248s | tokens=79 | speed=67.44 tok/s
+
+=== Tool-Calling Sanity Check ===
+Tool calling : PASS — called search_products({'query': 'Hex Bolt M12 x 50mm'}) in 0.52s
+
+=== Benchmark Summary ===
+TTFT p50     : 0.065 s
+End-to-end p50: 0.715 s
+Throughput   : 67.25 tok/s
+Saved JSON   : .cache/last_model_benchmark.json
 ```
 
-This will run all 3 demo scenarios:
-1. Ambiguous search -> clarification choices -> user picks -> details
-2. State across turns: add items over several messages, then view shortlist with merged quantities
-3. One handled error (unknown product or invalid quantity)
+Plain `qwen3:4b` (the 2507 *thinking* build) with `think=false`, for comparison. It thinks anyway,
+so every reply carries hundreds of reasoning tokens; prompt 2 ran away to 5,005 tokens / 110 s.
+"TTFT" here is the first *reasoning* token, not the first useful one.
+
+```
+=== Hardware & Ollama Environment ===
+CPU cores    : 16
+GPU          : NVIDIA GeForce RTX 5050 Laptop GPU, 8151 MiB, 711 MiB
+Ollama URL   : http://127.0.0.1:11434
+Model        : qwen3:4b (thinking=False)
+Pulled models: ['qwen3:4b-instruct-2507-q4_K_M', 'kev:0.8b-q8_0', 'qwen3:4b', 'qwen3:1.7b', 'qwen3-embedding:0.6b', 'embeddinggemma:latest', 'gemma3:1b', 'phi3:mini']
+
+=== Warm-up Call ===
+Warm-up: total=13.661s, ttft=12.143s
+
+=== Latency & Throughput Benchmark (3 prompts) ===
+  Prompt 1: ttft=0.068s | total=6.543s | tokens=378 | speed=58.38 tok/s
+  Prompt 2: ttft=0.132s | total=109.981s | tokens=5005 | speed=45.56 tok/s
+  Prompt 3: ttft=0.465s | total=8.216s | tokens=341 | speed=43.99 tok/s
+
+=== Tool-Calling Sanity Check ===
+Tool calling : PASS — called search_products({'query': 'Hex Bolt M12 x 50mm'}) in 6.03s
+
+=== Benchmark Summary ===
+TTFT p50     : 0.132 s
+End-to-end p50: 8.216 s
+Throughput   : 49.31 tok/s
+Saved JSON   : .cache/last_model_benchmark.json
+```
