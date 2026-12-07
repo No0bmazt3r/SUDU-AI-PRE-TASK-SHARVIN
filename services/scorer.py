@@ -1,4 +1,4 @@
-"""Hybrid keyword + semantic (+ optional Kev) scoring and decision logic."""
+"""Product search: hybrid keyword + semantic (+ Kev reranker), or Kev standalone (SEARCH_MODE)."""
 
 from __future__ import annotations
 
@@ -29,6 +29,12 @@ class ScoringConfig:
     min_score: float = 0.28
     top_k_agreement: int = 5
     top_k_clarify: int = 5
+    # SEARCH_MODE=kev: Kev's probabilities are on a different scale from the hybrid score.
+    # ponytail: set on the 20 eval queries (9 auto-selects, all right; worst wrong pick was 0.21),
+    # re-check on a bigger eval set before trusting it.
+    kev_t_high: float = 0.25
+    kev_margin: float = 0.15
+    kev_min: float = 0.05  # below this, and "none" wins, it's not_found
 
 
 @dataclass
@@ -78,6 +84,85 @@ class HybridSearchEngine:
                 "desc_tokens": desc_tokens,
                 "squashed_name_code": squashed_name_code,
             }
+
+    @staticmethod
+    def _twins(q: str, top1: ScoredProduct, runner_up: Optional[ScoredProduct]) -> bool:
+        # Same display name (P-0017/P-0018 "Cable Gland PG16") means the score alone can't
+        # tell them apart; found when Kev auto-selected the nylon gland at confidence 1.00.
+        return (
+            runner_up is not None
+            and normalize_text(top1.product["name"]) == normalize_text(runner_up.product["name"])
+            and normalize_code(q) != normalize_code(top1.product["code"])
+        )
+
+    async def _kev_search(
+        self, query: str, q: str, candidates: List[Dict[str, Any]], cfg: ScoringConfig
+    ) -> Optional[Dict[str, Any]]:
+        """SEARCH_MODE=kev: Kev alone picks from every candidate. None if Kev failed."""
+        t0 = time.perf_counter()
+        probs = await self.kev_client.pick(q, candidates)
+        if probs is None:
+            return None
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        timings: Dict[str, Any] = {"kev_ms": ms, "total_ms": ms}
+        scored = sorted(
+            (
+                ScoredProduct(
+                    product=p,
+                    score=round(probs.get(p["id"], 0.0), 4),
+                    confidence=round(probs.get(p["id"], 0.0), 4),
+                    kw_score=0.0,
+                    sem_score=0.0,
+                    kev_score=round(probs.get(p["id"], 0.0), 4),
+                    exact_match=False,
+                    both_agreed=False,
+                    is_placeholder=self.adapter.is_placeholder(p),
+                )
+                for p in candidates
+            ),
+            key=lambda s: (-s.score, s.product["id"]),
+        )
+        top1 = scored[0]
+        runner_up = scored[1] if len(scored) > 1 else None
+        lead = top1.score - (runner_up.score if runner_up else 0.0)
+        none_p = probs.get("none", 0.0)
+
+        if none_p > top1.score and top1.score < cfg.kev_min:
+            return {
+                "status": "not_found",
+                "query": query,
+                "results": [],
+                "top_raw_candidate": top1.product["id"],
+                "message": (
+                    f"No confident product matches found for '{q}'. "
+                    "Try rephrasing with key specs (e.g. size, wattage, amperage) or browse one of the categories."
+                ),
+                "suggested_categories": self.adapter.list_categories(),
+                "config": asdict(cfg),
+                "timings_ms": timings,
+            }
+        if (
+            top1.score >= cfg.kev_t_high
+            and lead >= cfg.kev_margin
+            and top1.score > none_p
+            and not top1.is_placeholder
+            and not self._twins(q, top1, runner_up)
+        ):
+            status = "selected"
+        else:
+            status = "needs_clarification"
+        return {
+            "status": status,
+            "query": query,
+            "selected": top1 if status == "selected" else None,
+            # don't offer options Kev itself rules out (e.g. a hex bolt at 0.02 for a cable gland)
+            "results": [s for s in scored[: cfg.top_k_clarify] if s.score >= cfg.kev_min] or scored[:1],
+            "all_scored": scored,
+            "lead_margin": round(lead, 4),
+            "embedding_backend": "kev standalone",
+            "kev_used": True,
+            "timings_ms": timings,
+        }
 
     def _keyword_score(self, query: str, product: Dict[str, Any]) -> tuple[float, bool]:
         """Compute lexical score in [0, 1] plus exact code/name flag."""
@@ -143,6 +228,11 @@ class HybridSearchEngine:
         # The model fills `category` freely ("cable accessories"); an unknown category
         # would wrongly turn a good search into not_found, so only filter on real ones.
         candidates = self.adapter.filter_by_category(self._products, category) or self._products
+
+        if self.kev_client.mode == "kev":
+            res = await self._kev_search(query, q, candidates, cfg)
+            if res is not None:
+                return res  # else Kev failed: fall through to hybrid; timings show why
 
         timings: Dict[str, Any] = {}
         t0 = time.perf_counter()
@@ -247,13 +337,7 @@ class HybridSearchEngine:
         runner_up = viable[1] if len(viable) > 1 else None
         lead = top1.score - (runner_up.score if runner_up else 0.0)
 
-        # Same display name (P-0017/P-0018 "Cable Gland PG16") means the score alone can't
-        # tell them apart; found when Kev auto-selected the nylon gland at confidence 1.00.
-        twins = (
-            runner_up is not None
-            and normalize_text(top1.product["name"]) == normalize_text(runner_up.product["name"])
-            and normalize_code(q) != normalize_code(top1.product["code"])
-        )
+        twins = self._twins(q, top1, runner_up)
         if not twins and top1.score >= cfg.t_high and (runner_up is None or lead >= cfg.margin):
             status = "selected"
         else:

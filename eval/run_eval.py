@@ -1,7 +1,9 @@
 """Evaluate CatalogService baseline and HybridSearchEngine before/after one tuning change.
 
 Run:
-    .venv/bin/python eval/run_eval.py
+    python eval/run_eval.py                    # eval/queries.json
+    python eval/run_eval.py path/to/other.json # any [{"query", "expected_id"}] list
+SEARCH_MODE in .env picks what is evaluated: hybrid, rerank (hybrid + Kev) or kev (Kev alone).
 """
 
 from __future__ import annotations
@@ -27,7 +29,9 @@ from services.scorer import HybridSearchEngine, ScoringConfig
 
 
 def load_eval_pairs() -> List[Dict[str, str]]:
-    return json.loads((ROOT / "eval" / "queries.json").read_text(encoding="utf-8"))
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "eval" / "queries.json"
+    print(f"Eval set: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def eval_catalog_baseline(pairs: List[Dict[str, str]]) -> Dict[str, Any]:
@@ -154,9 +158,14 @@ async def main() -> None:
     engine = HybridSearchEngine()
     kev = engine.kev_client
     print(f"\nEmbedding backend: {engine.embedder.backend_name}")
-    print(f"Kev reranker     : {'ON (' + kev.model + ')' if kev.enabled else 'off (set KEV_ENABLED=1)'}")
+    print(f"Search mode      : {kev.mode}" + (f" ({kev.model})" if kev.enabled else ""))
     if kev.enabled:  # warm-up so the first query doesn't carry the model load time
         await engine.search("warm up")
+
+    if kev.mode == "kev":  # tuning weights don't apply: Kev alone decides
+        print_report(await eval_hybrid(engine, pairs, ScoringConfig(), "Kev standalone (all products as options)"))
+        return
+    suffix = " + Kev reranker" if kev.mode == "rerank" else ""
 
     # Single tuning change: keyword-leaning 0.65/0.35 -> semantic-leaning 0.35/0.65.
     # Everything else in ScoringConfig is identical between the two runs.
@@ -164,10 +173,10 @@ async def main() -> None:
     after_cfg = ScoringConfig()  # the shipped default
 
     before_res = await eval_hybrid(
-        engine, pairs, before_cfg, "HybridSearchEngine BEFORE (w_kw=0.65, w_sem=0.35)"
+        engine, pairs, before_cfg, f"Hybrid BEFORE tuning (w_kw=0.65, w_sem=0.35){suffix}"
     )
     after_res = await eval_hybrid(
-        engine, pairs, after_cfg, "HybridSearchEngine AFTER  (w_kw=0.35, w_sem=0.65)"
+        engine, pairs, after_cfg, f"Hybrid AFTER tuning  (w_kw=0.35, w_sem=0.65){suffix}"
     )
 
     print_report(before_res)

@@ -121,9 +121,41 @@ def id_is_grounded(state: Optional[Dict[str, Any]], product_id: str) -> bool:
     )
 
 
+_NUMBER_WORDS = {
+    "a": 1, "an": 1, "one": 1, "single": 1, "another": 1, "two": 2, "pair": 2, "three": 3,
+    "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10, "dozen": 12,
+}
+# A standalone number: not part of an ID (P-0001), spec (M12, 50mm) or decimal (2.5)
+_STANDALONE_INT = re.compile(r"(?<![\w.-])\d+(?![\w.-]|\.\d)")
+
+
+def quantity_is_grounded(state: Optional[Dict[str, Any]], quantity: int) -> bool:
+    """True if the user's latest message states this quantity (digit or number word).
+
+    Stops the model filling in a quantity the user never gave ("add P-0001" -> 1).
+    ponytail: number words up to ten + dozen, latest message only; extend if users say
+    "twenty" or give the quantity two messages back.
+    """
+    human = next(
+        (m for m in reversed((state or {}).get("messages") or []) if isinstance(m, HumanMessage)), None
+    )
+    if human is None:
+        return False
+    text = str(human.content).lower()
+    stated = {int(n) for n in _STANDALONE_INT.findall(text)}
+    stated |= {v for w, v in _NUMBER_WORDS.items() if re.search(rf"\b{w}\b", text)}
+    return quantity in stated
+
+
+def _last_write_wins(_old: Any, new: Any) -> Any:
+    return new
+
+
 class CatalogAgentState(AgentState):
     """State schema for the Product Catalog Research Agent."""
 
-    selected_product: NotRequired[Optional[Dict[str, Any]]]
+    # Reducer so two tools writing it in one step (parallel get_product_details for
+    # "5 and 3") don't crash the turn with InvalidUpdateError; the last write wins.
+    selected_product: NotRequired[Annotated[Optional[Dict[str, Any]], _last_write_wins]]
     shortlist: NotRequired[Annotated[Optional[List[Dict[str, Any]]], add_shortlist_items]]
     seen_product_ids: NotRequired[Annotated[Optional[List[str]], merge_seen_product_ids]]

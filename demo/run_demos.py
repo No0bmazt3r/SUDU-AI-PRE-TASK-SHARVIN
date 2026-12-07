@@ -110,6 +110,7 @@ async def main() -> None:
             "Demo 3: Graceful Error Handling",
             "demo-errors-3",
             [
+                "Add P-0001 to my shortlist",
                 "Add 0 of P-0001 to my shortlist",
                 "Get product details for P-9999",
             ],
@@ -121,7 +122,7 @@ async def main() -> None:
         "",
         f"Generated live by `demo/run_demos.py` against `create_agent` + `{model_name}` "
         f"({'Ollama, local' if provider in ('local', 'ollama') else 'cloud API'}), "
-        f"Kev reranker {'on' if os.getenv('KEV_ENABLED') == '1' else 'off'}. Tool results are the exact JSON the model received.",
+        f"search mode {os.getenv('SEARCH_MODE', 'hybrid')}. Tool results are the exact JSON the model received.",
         "",
     ]
     for title, tid, turns in scenarios:

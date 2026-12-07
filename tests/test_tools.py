@@ -114,10 +114,19 @@ def test_shortlist_tools_validation_merge_replace_and_null_price():
     cmd_add = add_tool.func(
         product_id="P-0001",
         quantity=2,
-        state={"seen_product_ids": ["P-0001", "P-0053"]},
+        state={"seen_product_ids": ["P-0001", "P-0053"], "messages": [HumanMessage(content="add 2 of those")]},
         tool_call_id="tc-3",
     )
     assert cmd_add.update["shortlist"][0]["price"] == 1.85
+
+    # Quantity the user never stated is refused, so the model has to ask
+    made_up_qty = add_tool.func(
+        product_id="P-0001",
+        quantity=1,
+        state={"seen_product_ids": ["P-0001"], "messages": [HumanMessage(content="add P-0001 to my shortlist")]},
+        tool_call_id="tc-q",
+    )
+    assert made_up_qty["error"] == "quantity_not_given"
 
     # Null-price safety in get_shortlist
     shortlist_state = [
@@ -135,7 +144,7 @@ def test_shortlist_tools_validation_merge_replace_and_null_price():
         product_id="P-0053",
         quantity=1,
         replace=True,
-        state={"seen_product_ids": ["P-0053"]},
+        state={"seen_product_ids": ["P-0053"], "messages": [HumanMessage(content="replace my list with one pair")]},
         tool_call_id="tc-4",
     )
     assert "__replace__" in cmd_rep.update["shortlist"]
@@ -157,6 +166,9 @@ def test_quantity_through_real_tool_schema():
 
     for bad in (0, -3):
         assert json.loads(call(bad).content)["error"] == "invalid_quantity"
+    with pytest.raises(ValidationError):  # quantity is required: no silent default of 1
+        add_tool.invoke({"type": "tool_call", "id": "tc", "name": "add_to_shortlist",
+                         "args": {"product_id": "P-0001", "state": {"seen_product_ids": ["P-0001"]}}})
     with pytest.raises(ValidationError):  # ToolNode turns this into an error message for the model
         call(1.5)
 
@@ -303,15 +315,79 @@ def test_envfile_loader(tmp_path, monkeypatch):
 
     f = tmp_path / ".env"
     f.write_text(
-        "# comment\nexport KEV_ENABLED=1\nCLOUD_MODEL=\nAGENT_MODEL='qwen-x'  # trailing\nAGENT_BASE_URL=http://shell-should-win\n"
+        "# comment\nexport SEARCH_MODE=kev\nCLOUD_MODEL=\nAGENT_MODEL='qwen-x'  # trailing\nAGENT_BASE_URL=http://shell-should-win\n"
     )
-    for k in ("KEV_ENABLED", "CLOUD_MODEL", "AGENT_MODEL"):
+    for k in ("SEARCH_MODE", "CLOUD_MODEL", "AGENT_MODEL"):
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("AGENT_BASE_URL", "http://from-shell")
     load_env(f)
     import os
 
-    assert os.environ["KEV_ENABLED"] == "1"
+    assert os.environ["SEARCH_MODE"] == "kev"
     assert os.environ["AGENT_MODEL"] == "qwen-x"
     assert "CLOUD_MODEL" not in os.environ  # blank -> code default
     assert os.environ["AGENT_BASE_URL"] == "http://from-shell"
+
+
+def test_quantity_is_grounded():
+    from state.agent_state import quantity_is_grounded
+
+    def said(text):
+        return {"messages": [HumanMessage(content="earlier: add 7"), AIMessage(content="ok"), HumanMessage(content=text)]}
+
+    assert quantity_is_grounded(said("3 of each"), 3)
+    assert quantity_is_grounded(said("add five of P-0004"), 5)
+    assert quantity_is_grounded(said("a dozen please"), 12)
+    assert quantity_is_grounded(said("add a hex nut"), 1)
+    assert quantity_is_grounded(said("5"), 5)  # answering "how many?"
+    assert not quantity_is_grounded(said("add P-0001"), 1)  # digits inside an ID don't count
+    assert not quantity_is_grounded(said("add the M12 bolt"), 12)  # nor inside a spec
+    assert not quantity_is_grounded(said("add them"), 7)  # only the latest message counts
+    assert not quantity_is_grounded(said("add 2.5"), 2)
+    assert not quantity_is_grounded({}, 1)
+
+
+class _ParallelDetailsFake(_RecordingFakeChatModel):
+    """Calls get_product_details for two products in one step, like "5 and 3"."""
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if isinstance(messages[-1], HumanMessage):
+            ai = AIMessage(content="", tool_calls=[
+                {"id": "c1", "name": "get_product_details", "args": {"product_id": "P-0004"}},
+                {"id": "c2", "name": "get_product_details", "args": {"product_id": "P-0009"}},
+            ])
+        else:
+            ai = AIMessage(content="Here are both.")
+        return ChatResult(generations=[ChatGeneration(message=ai)])
+
+
+def test_parallel_details_calls_do_not_crash():
+    agent = build_catalog_agent(model=_ParallelDetailsFake(), use_checkpointer=False)
+    out = asyncio.run(agent.ainvoke({"messages": [HumanMessage(content="details for P-0004 and P-0009")]}))
+    assert out["selected_product"]["id"] in {"P-0004", "P-0009"}
+    assert sum(isinstance(m, ToolMessage) for m in out["messages"]) == 2
+
+
+def test_kev_standalone_search_decides_and_falls_back():
+    class FakeKev(KevClient):
+        probs: Optional[dict] = None
+
+        async def pick(self, query, products):
+            return self.probs
+
+    kev = FakeKev(mode="kev")
+    engine = HybridSearchEngine(kev_client=kev)
+
+    def status(probs, q="hex bolt"):
+        kev.probs = probs
+        return asyncio.run(engine.search(q))
+
+    assert status({"P-0001": 0.6, "P-0002": 0.1, "none": 0.1})["status"] == "selected"
+    assert status({"P-0001": 0.2, "P-0002": 0.15, "none": 0.1})["status"] == "needs_clarification"
+    # same-name twins are never auto-selected
+    assert status({"P-0017": 0.6, "P-0018": 0.1, "none": 0.1}, "cable gland pg16")["status"] == "needs_clarification"
+    assert status({"P-0001": 0.01, "none": 0.9})["status"] == "not_found"
+    # Kev down -> hybrid search runs instead
+    res = status(None, "hex bolt m12 x 50mm")
+    assert res["timings_ms"]["kev"].startswith("failed, fell back")
+    assert res["selected"].product["id"] == "P-0001"

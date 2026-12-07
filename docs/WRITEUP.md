@@ -130,8 +130,9 @@ added ~150 ms per search (p50 8 ms → 152 ms). It's off by default.
 
 ## Kev on or off, local or cloud
 
-Both are switches: `KEV_ENABLED=1` and `AGENT_PROVIDER=local|cloud`, or `/kev on|off` and
-`/model local|cloud` inside the CLI, mid-conversation, keeping the shortlist.
+Both are switches: `SEARCH_MODE=hybrid|rerank|kev` and `AGENT_PROVIDER=local|cloud`, or
+`/search hybrid|rerank|kev` and `/model local|cloud` inside the CLI, mid-conversation, keeping the
+shortlist.
 
 **Kev is off by default.** What I measured with it on:
 - **Gains.** Top-1 doesn't change (16/20, same four failures). It gives 2 more correct
@@ -176,6 +177,43 @@ right after the user's message, because the same text at the end of the system p
 ignored. When the user answers a clarification, the middleware also spells out option → id, so
 "2" reliably becomes `get_product_details("P-0018")`. The demos now run on real tool calls, but
 it's not airtight: I once saw it call `get_product_details` and then claim an add it never made.
+
+**Invented quantities: the same problem, one level down.** While using the CLI I picked two
+options with "can I get 5 and 3". The model fetched both products' details (correct), then **added
+both to the shortlist with quantity 1**. I had never asked to add anything and never gave a quantity.
+Every number in its reply was real, so this wasn't a hallucinated fact. It was an action and a
+quantity nobody asked for. `quantity` defaulted to 1, so the model filled it in silently. The same
+reply also quoted the middleware's hidden option → id note word for word, because I had phrased it
+like dialogue.
+
+I tried the prompt first: a rule to only add when asked and to ask for a missing quantity, plus making
+`quantity` a required argument. A live re-test showed that isn't enough. On "add P-0001" the model
+just passed `quantity=1` itself. So it's enforced in code, the same way as ids:
+`quantity_is_grounded` only accepts a quantity that appears in the user's **latest message**, as a
+standalone number or a number word ("5", "five", "a dozen"). Digits inside ids and specs don't
+count ("P-0001" is not 1, "M12" is not 12). Otherwise the tool returns `quantity_not_given`, and the
+model asks "How many would you like?". The hidden note is now marked internal, and it says picking
+is not adding.
+
+Re-running my conversation and three variants against the live model (`demo/run_demos.py` Demo 3 shows the rejection):
+
+| User says | Before | After |
+|---|---|---|
+| "add P-0001 to my shortlist" | added 1 (made up) | tried 1 → `quantity_not_given` → asked "How many?" → "5" → added 5 |
+| "options 5 and 3" | (not tested) | details for both, nothing added |
+| "add them" (no number) | — | tried 5 (its own guess) → rejected → asked how many |
+| "3 of each" | added the same product twice (6) | 3 × P-0004 and 3 × P-0009, correct |
+| "can I get 5 and 3" (my CLI session) | details, then added 1 of each | asks whether 5 and 3 are options or quantities; nothing added |
+
+Testing this also exposed a **crash**. When the model fetched both products in one step, the two
+parallel `get_product_details` calls both wrote `selected_product`, and LangGraph aborted the turn
+with `InvalidUpdateError`. A last-write-wins reducer fixed it, and there's a test with a scripted
+model that makes the parallel calls.
+
+**What still gets through:** a number in the latest message that means something else. In
+"add 5 and 3", meaning options, the model could add 5 units of one of them. Only the latest message
+counts, so a quantity given two messages back is refused and the user is asked again. Number words
+stop at ten plus "dozen", and "a"/"an" count as 1.
 
 ## 5. One thing I'd improve with more time
 

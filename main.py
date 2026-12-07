@@ -4,7 +4,7 @@ Streams the reply into a live panel and shows every tool call, its result, and w
 the time went (model calls, tools, and inside search_products: semantic / keyword / Kev).
 Rendering is Rich; input history is stdlib readline.
 
-Commands: /help /tools /shortlist /state /raw /model /kev /reset /quit
+Commands: /help /tools /shortlist /state /raw /model /search /reset /quit
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ from rich.text import Text
 
 from agent.build_agent import build_catalog_agent, build_chat_model
 from services.catalog_adapter import CatalogAdapter
-from services.kev_client import KevClient
+from services.kev_client import SEARCH_MODES, KevClient
 
 console = Console(highlight=False)
 
@@ -50,7 +50,7 @@ COMMANDS = [
     ("/state", "selected product and product IDs seen this conversation"),
     ("/raw", "toggle printing the exact JSON each tool returns"),
     ("/model [local|cloud]", "show or switch the chat model (conversation is kept)"),
-    ("/kev [on|off]", "show or switch the Kev reranker"),
+    ("/search [hybrid|rerank|kev]", "show or switch search: hybrid, hybrid + Kev reranker, Kev alone"),
     ("/reset", "start a new conversation (fresh state)"),
     ("/quit", "exit (also: exit, quit, Ctrl-D)"),
 ]
@@ -135,8 +135,12 @@ def _describe(llm) -> str:
     return f"{kind} · {name} @ {where}"
 
 
-def _kev_status(kev: KevClient) -> str:
-    return f"on ({kev.model})" if kev.enabled else "off"
+def _search_status(kev: KevClient) -> str:
+    return {
+        "hybrid": "hybrid keyword + semantic",
+        "rerank": f"hybrid keyword + semantic + Kev reranker ({kev.model})",
+        "kev": f"Kev standalone ({kev.model})",
+    }[kev.mode]
 
 
 # ---------------------------------------------------------------- commands
@@ -322,7 +326,7 @@ async def _warm_up(llm, kev: KevClient) -> str:
 
 async def _warm_kev(kev: KevClient) -> str:
     t = time.perf_counter()
-    ok = await kev.rerank_candidates("warm up", CatalogAdapter().all_products()[:2])
+    ok = await kev.ask("warm up", CatalogAdapter().all_products()[:2])
     return f"kev {_secs(time.perf_counter() - t)}" if ok is not None else f"[red]kev failed: {kev.last_error}[/]"
 
 
@@ -347,8 +351,7 @@ async def run_cli() -> None:
     grid.add_column(style="dim", justify="right")
     grid.add_column()
     grid.add_row("model", _describe(llm))
-    grid.add_row("search", f"hybrid keyword + semantic · index ready in {_secs(index_time)}")
-    grid.add_row("kev", _kev_status(kev))
+    grid.add_row("search", f"{_search_status(kev)} · index ready in {_secs(index_time)}")
     grid.add_row("warm-up", warm)
     grid.add_row("tools", ", ".join(agent.nodes["tools"].bound.tools_by_name))
     console.print(Panel(grid, title="[bold]Product Catalog Research Agent[/]", title_align="left",
@@ -393,18 +396,18 @@ async def run_cli() -> None:
                     llm = new_llm
                     agent = build_catalog_agent(model=llm, checkpointer=saver, kev_client=kev)
                     with console.status("[dim]warming up…[/]"):
-                        warm = await _warm_up(llm, KevClient(enabled=False))
+                        warm = await _warm_up(llm, KevClient(mode="hybrid"))
                     console.print(f"  [dim]model[/] {_describe(llm)} [dim]· {warm}[/]")
-        elif cmd == "/kev":
-            if arg in {"on", "off"}:
-                kev.enabled = arg == "on"
+        elif cmd == "/search":
+            if arg in SEARCH_MODES:
+                kev.mode = arg
                 extra = ""
                 if kev.enabled:
                     with console.status("[dim]warming up Kev…[/]"):
                         extra = f" [dim]· {await _warm_kev(kev)}[/]"
-                console.print(f"  [dim]kev[/] {_kev_status(kev)}{extra}")
+                console.print(f"  [dim]search[/] {_search_status(kev)}{extra}")
             else:
-                console.print(f"  [dim]kev[/] {_kev_status(kev)}   [dim](/kev on or /kev off)[/]")
+                console.print(f"  [dim]search[/] {_search_status(kev)}   [dim](/search hybrid, rerank or kev)[/]")
         elif cmd.startswith("/"):
             console.print(f"  [red]unknown command {text}[/] [dim]· try /help[/]")
         else:

@@ -9,13 +9,13 @@ from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langgraph.checkpoint.memory import InMemorySaver
 
-# Non-thinking Qwen3 build. Plain `qwen3:4b` on Ollama now resolves to the 2507 *thinking*
-# model, which ignores think=false and leaks ~400 tokens of reasoning into every reply.
+# Non-thinking Qwen3 build. Plain `qwen3:4b` is the thinking build: it reasons before every
+# reply even with think=false (~6 s vs ~0.8 s per reply, see README benchmarks).
 DEFAULT_OLLAMA_MODEL = "qwen3:4b-instruct-2507-q4_K_M"
 # Cloud default: Groq's OpenAI-compatible endpoint. Override CLOUD_MODEL with any
 # tool-calling model your provider lists.
 DEFAULT_CLOUD_BASE_URL = "https://api.groq.com/openai/v1"
-DEFAULT_CLOUD_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_CLOUD_MODEL = "openai/gpt-oss-120b"
 
 from agent.middleware import ClarificationGuardMiddleware
 from agent.prompts import SYSTEM_PROMPT
@@ -86,7 +86,7 @@ def build_catalog_agent(
     engine = HybridSearchEngine(
         adapter=adapter,
         config=scoring_config or ScoringConfig(),
-        kev_client=kev_client,  # shared so the CLI can switch Kev on/off live
+        kev_client=kev_client,  # shared so the CLI can switch SEARCH_MODE live
     )
 
     search_products = build_search_tool(engine)

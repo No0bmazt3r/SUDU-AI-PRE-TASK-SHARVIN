@@ -21,7 +21,7 @@ According to [README.md](README.md), your task is to **build the intelligent age
 | `catalog/service.py` | Data-access layer: JSON loading, naive keyword index (`_KeywordIndex`), and `CatalogService` API. |
 | `data/products.json` | 63 product records across 10 categories (industrial hardware, electricals, PPE, plumbing, etc.). |
 | `eval/queries.json` | 20 `query` → `expected_id` pairs used to evaluate search/retrieval quality. |
-| `.gitignore` | Ignores `__pycache__/`, `*.pyc`, `.pytest_cache/`, and `.env`. |
+| `.gitignore` | Ignores caches, `.venv/` and `.env`. |
 | `.gitattributes` | Enforces LF line endings (`* text=auto eol=lf`, `*.json text eol=lf`). |
 
 *(Note: this workspace folder does not contain a `.git` repository.)*

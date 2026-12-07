@@ -88,7 +88,7 @@ class ClarificationGuardMiddleware(AgentMiddleware):
 
         choices = _pending_choices(request)
         if choices:
-            mapping = "\n".join(f"  option {c.get('option')} = {c['id']} ({c['name']}, {c['code']})" for c in choices)
+            mapping = "\n".join(f"  option {c.get('option')} = {c['id']} ({c['name']})" for c in choices)
             overrides["system_prompt"] = (request.system_prompt or "") + PICK_ADDENDUM.format(mapping=mapping)
 
         if len(request.messages) > self.max_history_messages:

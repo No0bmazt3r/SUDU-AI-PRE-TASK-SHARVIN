@@ -11,7 +11,7 @@ from langgraph.types import Command
 
 from catalog import ProductNotFound
 from services.catalog_adapter import CatalogAdapter
-from state.agent_state import REPLACE_SHORTLIST_KEY, id_is_grounded
+from state.agent_state import REPLACE_SHORTLIST_KEY, id_is_grounded, quantity_is_grounded
 from tools.guard import enforce_char_limit, serialize_tool_payload
 
 MAX_QUANTITY_PER_CALL = 100_000
@@ -34,13 +34,15 @@ def build_shortlist_tools(adapter: CatalogAdapter):
     @tool
     def add_to_shortlist(
         product_id: str,
-        quantity: int = 1,
+        quantity: int,  # required: no default, so the model can't silently use 1
         replace: bool = False,
         state: Annotated[Dict[str, Any], InjectedState] = None,  # type: ignore[assignment]
         tool_call_id: Annotated[str, InjectedToolCallId] = "",
     ) -> Command | Dict[str, Any]:
         """Add a product to the shortlist (merging duplicate IDs and summing quantities).
 
+        Only call this when the user asked to add. ``quantity`` is the number the user gave;
+        if they gave none, ask them how many instead of calling this tool.
         Set ``replace=True`` to clear the existing shortlist and start fresh with this item.
         """
         pid = (product_id or "").strip()
@@ -78,6 +80,19 @@ def build_shortlist_tools(adapter: CatalogAdapter):
                     "message": (
                         f"Product ID '{pid}' was not returned by a search and was not given by the user. "
                         "Use search_products to find the product."
+                    ),
+                }
+            )
+
+        if not quantity_is_grounded(state, qty_or_err):
+            return enforce_char_limit(
+                {
+                    "status": "error",
+                    "error": "quantity_not_given",
+                    "product_id": pid,
+                    "message": (
+                        f"The user did not say how many of {row['name']} ({pid}) they want. "
+                        "Ask the user how many, then call add_to_shortlist with that number."
                     ),
                 }
             )

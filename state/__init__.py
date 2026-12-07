@@ -5,6 +5,7 @@ from state.agent_state import (
     add_shortlist_items,
     id_is_grounded,
     merge_seen_product_ids,
+    quantity_is_grounded,
 )
 
 __all__ = [
@@ -14,4 +15,5 @@ __all__ = [
     "add_shortlist_items",
     "id_is_grounded",
     "merge_seen_product_ids",
+    "quantity_is_grounded",
 ]

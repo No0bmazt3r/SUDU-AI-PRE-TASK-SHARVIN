@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from catalog import CatalogService, ProductNotFound
+from catalog import CatalogService
 from services.normalize import dedupe_description, normalize_category, normalize_text
 
 

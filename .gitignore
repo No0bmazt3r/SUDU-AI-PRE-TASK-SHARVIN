@@ -1,48 +1,11 @@
-# Python
-*.pyc
 __pycache__/
-*.pyi
-*.egg
-*.egg-info/
-dist/
-build/
-*.egg-info/
-
-# Local settings and secrets (.env.example is the committed template)
-.env
-
-# Virtual Environment
+*.pyc
+.pytest_cache/
 .venv/
-venv/
-ENV/
-env/
-
-# Ollama / Model cache
-.ollama/
 .cache/
-
-# IDE / Editor specific
+.env
+*.log
 .vscode/
 .idea/
-*.swp
-*.swo
-*~
-
-# Data & Cache
-/*.cache/
-/.npy
-/*.npz
-
-# Temporary / generated files
-*.log
-*.tmp
-
-# Cache and generated files
-.cache/
-/.cache/
-
-#working notes (human artifacts)
 FILE_STRUCTURE.md
-
-# Git specific
-/.git/
+kev.Modelfile
