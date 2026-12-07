@@ -1,0 +1,69 @@
+"""Product detail lookup tool."""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Dict
+
+from langchain.tools import InjectedToolCallId, tool
+from langchain_core.messages import ToolMessage
+from langgraph.types import Command
+
+from catalog import ProductNotFound
+from services.catalog_adapter import CatalogAdapter
+from tools.guard import enforce_char_limit, serialize_tool_payload
+
+
+def build_details_tool(adapter: CatalogAdapter):
+    """Create the ``get_product_details`` tool bound to ``CatalogAdapter``."""
+
+    @tool
+    def get_product_details(
+        product_id: str,
+        tool_call_id: Annotated[str, InjectedToolCallId] = "",
+    ) -> Command | Dict[str, Any]:
+        """Get full details (price, stock, description, caveats) for one product ID."""
+        pid = (product_id or "").strip()
+        try:
+            row = adapter.get_product(pid)
+        except ProductNotFound:
+            return enforce_char_limit(
+                {
+                    "status": "error",
+                    "error": "product_not_found",
+                    "product_id": pid,
+                    "message": (
+                        f"Product ID '{pid}' was not found in the catalog. "
+                        "Use search_products to find a valid product ID."
+                    ),
+                }
+            )
+
+        caveats = adapter.availability_caveats(row)
+        record: Dict[str, Any] = {
+            "id": row["id"],
+            "code": row["code"].strip(),
+            "name": row["name"],
+            "category": row["category"],
+            "price": row["price"],
+            "currency": row["currency"],
+            "uom": row["uom"],
+            "stock": row["stock"],
+            "description": adapter.clean_description(row, max_chars=900),
+        }
+        if caveats:
+            record["caveats"] = caveats
+
+        payload = {
+            "status": "ok",
+            "product": record,
+        }
+        content = serialize_tool_payload(payload)
+        return Command(
+            update={
+                "selected_product": record,
+                "seen_product_ids": [record["id"]],
+                "messages": [ToolMessage(content=content, tool_call_id=tool_call_id)],
+            }
+        )
+
+    return get_product_details

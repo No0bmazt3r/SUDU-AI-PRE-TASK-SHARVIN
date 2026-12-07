@@ -1,0 +1,193 @@
+"""Unit and agent-wiring tests for tools, 2,000-char guard, and middleware."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any, List, Optional
+
+from langchain_core.language_models.chat_models import BaseChatModel
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+
+from agent.build_agent import build_catalog_agent
+from agent.prompts import CLARIFICATION_ADDENDUM
+from services.catalog_adapter import CatalogAdapter
+from services.scorer import HybridSearchEngine, ScoringConfig
+from tools.details import build_details_tool
+from tools.guard import MAX_TOOL_OUTPUT_CHARS, enforce_char_limit
+from tools.search import build_search_tool
+from tools.shortlist import build_shortlist_tools
+
+
+def test_guard_enforces_2000_char_limit():
+    big = {
+        "status": "ok",
+        "product": {
+            "id": "P-0061",
+            "name": "Gate Valve 50mm",
+            "description": "X" * 4000,
+        },
+    }
+    bounded = enforce_char_limit(big)
+    assert bounded.get("truncated") is True
+    assert len(json.dumps(bounded)) <= MAX_TOOL_OUTPUT_CHARS
+
+
+def test_details_tool_handles_long_row_and_not_found():
+    adapter = CatalogAdapter()
+    details_tool = build_details_tool(adapter)
+
+    cmd = details_tool.func(product_id="P-0061", tool_call_id="tc-1")
+    msg = cmd.update["messages"][0]
+    assert len(msg.content) <= MAX_TOOL_OUTPUT_CHARS
+    parsed = json.loads(msg.content)
+    assert parsed["status"] == "ok"
+    assert parsed["product"]["id"] == "P-0061"
+
+    err = details_tool.func(product_id="P-9999", tool_call_id="tc-2")
+    assert err["status"] == "error"
+    assert err["error"] == "product_not_found"
+
+
+def test_shortlist_tools_validation_merge_replace_and_null_price():
+    adapter = CatalogAdapter()
+    add_tool, get_tool = build_shortlist_tools(adapter)
+
+    # Reject invented ID
+    inv = add_tool.func(
+        product_id="P-9999",
+        quantity=1,
+        state={"seen_product_ids": ["P-0001"]},
+        tool_call_id="tc-1",
+    )
+    assert inv["status"] == "error"
+    assert inv["error"] == "unverified_or_unknown_product"
+
+    # Reject real ID never seen in conversation
+    unseen = add_tool.func(
+        product_id="P-0002",
+        quantity=1,
+        state={"seen_product_ids": ["P-0001"]},
+        tool_call_id="tc-2",
+    )
+    assert unseen["status"] == "error"
+    assert unseen["error"] == "unverified_or_unknown_product"
+
+    # Reject invalid quantities
+    for bad_qty in (0, -3, 1.5, True, 999999):
+        err = add_tool.func(
+            product_id="P-0001",
+            quantity=bad_qty,
+            state={"seen_product_ids": ["P-0001"]},
+            tool_call_id="tc-qty",
+        )
+        assert err["status"] == "error"
+        assert err["error"] == "invalid_quantity"
+
+    # Valid add
+    cmd_add = add_tool.func(
+        product_id="P-0001",
+        quantity=2,
+        state={"seen_product_ids": ["P-0001", "P-0053"]},
+        tool_call_id="tc-3",
+    )
+    assert cmd_add.update["shortlist"][0]["price"] == 1.85
+
+    # Null-price safety in get_shortlist
+    shortlist_state = [
+        {"id": "P-0001", "code": "FST-HB-M12X50", "name": "Hex Bolt M12 x 50mm", "price": 1.85, "currency": "MYR", "uom": "PCS", "quantity": 2},
+        {"id": "P-0053", "code": "SFT-BOT-S7", "name": "Safety Boots Size 7", "price": None, "currency": "MYR", "uom": "PRS", "quantity": 1},
+    ]
+    summary = get_tool.func(state={"shortlist": shortlist_state})
+    assert summary["status"] == "ok"
+    assert summary["running_total"] == 3.7
+    assert summary["total_quantity"] == 3
+    assert len(summary["unpriced_items"]) == 1
+
+    # Replace flag emits sentinel
+    cmd_rep = add_tool.func(
+        product_id="P-0053",
+        quantity=1,
+        replace=True,
+        state={"seen_product_ids": ["P-0053"]},
+        tool_call_id="tc-4",
+    )
+    assert "__replace__" in cmd_rep.update["shortlist"]
+
+
+def test_async_search_tool_selected_and_clarification():
+    engine = HybridSearchEngine(config=ScoringConfig(w_kw=0.35, w_sem=0.65))
+    search_tool = build_search_tool(engine)
+
+    # Exact SKU -> auto-select
+    cmd_sel = asyncio.run(
+        search_tool.coroutine(query="FST-HB-M12X50", state={}, tool_call_id="tc-s1")
+    )
+    assert cmd_sel.update["selected_product"]["id"] == "P-0001"
+    assert "P-0001" in cmd_sel.update["seen_product_ids"]
+    msg_sel = json.loads(cmd_sel.update["messages"][0].content)
+    assert msg_sel["status"] == "selected"
+
+    # Ambiguous query -> needs_clarification + records all surfaced IDs
+    cmd_clar = asyncio.run(
+        search_tool.coroutine(query="Cable Gland PG16", state={}, tool_call_id="tc-s2")
+    )
+    msg_clar = json.loads(cmd_clar.update["messages"][0].content)
+    assert msg_clar["status"] == "needs_clarification"
+    assert len(msg_clar["choices"]) >= 2
+    assert len(cmd_clar.update["seen_product_ids"]) == len(msg_clar["choices"])
+    assert len(cmd_clar.update["messages"][0].content) <= MAX_TOOL_OUTPUT_CHARS
+
+
+class _RecordingFakeChatModel(BaseChatModel):
+    """Minimal scripted chat model that records system prompts seen by middleware."""
+
+    recorded_system_prompts: List[str] = []
+    step: int = 0
+
+    @property
+    def _llm_type(self) -> str:
+        return "recording-fake"
+
+    def bind_tools(self, tools: Any, **kwargs: Any) -> "_RecordingFakeChatModel":
+        return self
+
+    def _generate(
+        self,
+        messages: List[BaseMessage],
+        stop: Optional[List[str]] = None,
+        run_manager: Any = None,
+        **kwargs: Any,
+    ) -> ChatResult:
+        sys_msgs = [m.content for m in messages if isinstance(m, SystemMessage)]
+        if sys_msgs:
+            self.recorded_system_prompts.append(str(sys_msgs[0]))
+
+        # First call -> call search_products; second call -> answer after tool output
+        if not any(isinstance(m, ToolMessage) for m in messages):
+            ai = AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "id": "call_1",
+                        "name": "search_products",
+                        "args": {"query": "Cable Gland PG16"},
+                    }
+                ],
+            )
+        else:
+            ai = AIMessage(content="Please pick option 1 (P-0017) or option 2 (P-0018).")
+        return ChatResult(generations=[ChatGeneration(message=ai)])
+
+
+def test_create_agent_and_clarification_middleware():
+    fake = _RecordingFakeChatModel()
+    agent = build_catalog_agent(model=fake, use_checkpointer=False)
+    out = asyncio.run(
+        agent.ainvoke({"messages": [HumanMessage(content="I need a Cable Gland PG16")]})
+    )
+    assert len(fake.recorded_system_prompts) == 2
+    assert "[ACTIVE CLARIFICATION TURN]" not in fake.recorded_system_prompts[0]
+    assert CLARIFICATION_ADDENDUM.strip() in fake.recorded_system_prompts[1]
+    assert len(out.get("seen_product_ids", [])) >= 2

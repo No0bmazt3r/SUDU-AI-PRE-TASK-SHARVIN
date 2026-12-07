@@ -71,11 +71,10 @@ create_agent  (Qwen3 SLM via Ollama; system prompt governs tool choice)
    v
 search_products  (async tool)
    1. normalize query (strip, unicode dashes, 6mm<->6.0mm, wd40<->WD-40)
-   2. exact code/name lookup (deterministic short-circuit)
-   3. Stage 1 candidates: keyword + local embeddings (CPU) -> top ~20
-   4. Kev reranks candidates (choice question + "none"); OPTIONAL, falls back if server unreachable
-   5. formula: w_kw*kw + w_sem*sem + w_kev*kev + exact_bonus + agreement_bonus
-   6. threshold + margin over runner-up -> auto-select | needs_clarification (top 5) | no results
+   2. Stage 1 candidates: keyword + local embeddings (CPU) -> top ~20 (exact matches scored via exact_bonus, never blind short-circuit)
+   3. Kev reranks candidates (choice question + "none"); OPTIONAL, falls back if server unreachable
+   4. formula: w_kw*kw + w_sem*sem + w_kev*kev + exact_bonus + agreement_bonus - placeholder_penalty
+   5. threshold + margin over runner-up -> auto-select | needs_clarification (top 5) | no results
    |
    v
 wrap_model_call middleware  (after a needs_clarification tool result, enforce
@@ -149,14 +148,14 @@ Quantity validation belongs in the tool (reducer stays dumb). Write unit tests f
 
 ### 5.2 Tools (`tools/`)
 
-Four tools. **CONFIRM** the exact names/signatures against the task's section-2 table (it was an image that was not readable). Working names:
+Four confirmed tools (from the Section-2 specification):
 
 | Tool | Behaviour |
 |---|---|
-| `search_products(query, category=None)` | **async**. Hybrid search per section 6. Returns `{status: "selected"|"needs_clarification"|"not_found", ...}`. On `selected`, updates `selected_product` (and `seen_product_ids`) via `Command`. On `needs_clarification`, returns top 5 choices (id, code, name, short distinguishing detail). On none, a friendly message with suggestions (categories, rephrasing). |
-| `get_product_details(product_id)` | Looks up via the adapter. `ProductNotFound` -> graceful error dict. Returns trimmed record. |
-| `add_to_shortlist(product_id, quantity)` | Validates quantity (int, >= 1; reject 0, negatives, floats, bools, absurdly large) and **validates the id** (see 5.4). Updates `shortlist` via `Command`. |
-| `view_shortlist()` | Reads state with `InjectedState`; returns merged items with quantities and a total that is **null-price safe**. |
+| `search_products(query, category=None)` | **async**. Hybrid search per section 6. Returns `{status: "selected"\|"needs_clarification"\|"not_found", ...}` with scored results and confidence. On `selected`, updates `selected_product` and `seen_product_ids` via `Command`. On `needs_clarification`, returns top 5 choices (id, code, name, short distinguishing detail, confidence) AND updates `seen_product_ids` via `Command`. On none, returns a friendly message with suggestions (categories, rephrasing). |
+| `get_product_details(product_id)` | Looks up via the adapter. `ProductNotFound` -> graceful error dict. Returns trimmed record (`id, code, name, category, price, currency, uom, stock, description` + caveats) within 2,000 chars. Updates `seen_product_ids` via `Command` (or reads/records valid seen ids). |
+| `add_to_shortlist(product_id, quantity, replace=False)` | Validates quantity (int, >= 1; reject 0, negatives, floats, bools, absurdly large) and **validates the id** (see 5.4). Snapshots `id, code, name, price, currency, uom, quantity` into the shortlist item so `get_shortlist` needs no catalog lookup. Supports `replace=True` to trigger the reducer's replace signal. Updates `shortlist` via `Command`. |
+| `get_shortlist()` | Reads state with `InjectedState` (**never** queries the catalog); returns merged items with quantities and a running total that is **null-price safe** (plus unpriced item warnings). |
 
 Rules:
 - Use `InjectedState` to read state; use `Command(update={...})` returning a `ToolMessage` with `InjectedToolCallId` when updating state. **VERIFY** exact imports for langgraph 1.0.3 / langchain 1.0.4.
@@ -204,7 +203,7 @@ Known-hard eval queries (no lexical overlap): `elcb`, `dynabolt`, `hard hat with
 ## 7. Eval (`eval/run_eval.py`)
 
 - Run `search_products` (the retrieval core, no LLM) over all 20 queries in `eval/queries.json`.
-- Report top-1 accuracy for: (a) the plain `CatalogService.search` baseline (expected 10/20), (b) my pipeline BEFORE one tuning change, (c) AFTER it.
+- Report top-1 accuracy (both rank-1 candidate accuracy and auto-select decision accuracy) for: (a) the plain `CatalogService.search` baseline (expected 10/20), (b) my pipeline BEFORE one tuning change, (c) AFTER it.
 - **Print the names of failing queries for every run**, plus expected vs got. Two runs with equal totals can fail different queries; show a per-query diff between runs.
 - Candidate tuning change: Kev on vs off (or a weight/threshold change). Change exactly one thing.
 - Also report recall@k of Stage 1 separately, so retrieval misses are distinguishable from ranking misses.
@@ -251,6 +250,6 @@ Do not invent numbers. Every number in the write-up must come from a real run.
 
 ## 12. Open items for the human
 
-1. **CONFIRM** the four tool names/signatures from the task's section-2 table (image).
+1. ~~CONFIRM the four tool names/signatures~~ — **Confirmed:** `search_products`, `get_product_details`, `add_to_shortlist`, `get_shortlist`.
 2. **CONFIRM** private-repo requirement and submission steps (upload via the assessment link; GitHub link plus demo).
 3. **CONFIRM** GPU VRAM (4, 6 or 8 GB) to decide whether `qwen3:4b` and Kev-0.8B can run together.
