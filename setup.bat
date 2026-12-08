@@ -2,6 +2,9 @@
 :: Windows setup: installs Python and Ollama if missing, then venv, dependencies, .env and models
 cd /d "%~dp0"
 
+:: This project uses a local Ollama server; don't inherit a stale/custom host.
+set "OLLAMA_HOST=http://127.0.0.1:11434"
+
 :: --- Python and Ollama (winget comes with Windows 10/11)
 :: "python --version" rather than "where python": the Microsoft Store stub would match "where"
 python --version >nul 2>&1 || (
@@ -20,6 +23,21 @@ if defined NEW_INSTALL (
     exit /b 0
 )
 
+:: The Ollama app usually starts the server; start it here if it isn't responding.
+ollama list >nul 2>&1
+if errorlevel 1 (
+    echo Starting the Ollama server...
+    start "" /b ollama serve
+    for /l %%i in (1,1,20) do (
+        ollama list >nul 2>&1 && goto :ollama_ready
+        timeout /t 1 /nobreak >nul
+    )
+    echo Ollama did not become reachable at %OLLAMA_HOST%.
+    echo Check whether another Ollama server is occupying port 11434, then rerun setup.
+    exit /b 1
+)
+
+:ollama_ready
 :: --- venv, dependencies, .env
 python -m venv .venv || exit /b 1
 .venv\Scripts\pip install -r requirements.txt || exit /b 1

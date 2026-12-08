@@ -3,6 +3,9 @@
 set -e
 cd "$(dirname "$0")"
 
+# This project uses a local Ollama server; don't inherit a stale/custom host.
+export OLLAMA_HOST=http://127.0.0.1:11434
+
 # --- Python 3.10+
 if ! command -v python3 >/dev/null; then
     echo "Installing Python..."
@@ -23,10 +26,20 @@ if ! command -v ollama >/dev/null; then
     fi
 fi
 # the installer starts the server as a service, but not everywhere (e.g. WSL without systemd)
-if ! curl -s http://127.0.0.1:11434/api/tags >/dev/null; then
+if ! curl -fsS "$OLLAMA_HOST/api/tags" >/dev/null; then
     echo "Starting the Ollama server..."
     nohup ollama serve >/dev/null 2>&1 &
-    for _ in $(seq 20); do curl -s http://127.0.0.1:11434/api/tags >/dev/null && break; sleep 1; done
+    for _ in $(seq 20); do
+        if curl -fsS "$OLLAMA_HOST/api/tags" >/dev/null; then
+            break
+        fi
+        sleep 1
+    done
+    if ! curl -fsS "$OLLAMA_HOST/api/tags" >/dev/null; then
+        echo "Ollama did not become reachable at $OLLAMA_HOST."
+        echo "Check whether another Ollama server is occupying port 11434, then rerun setup."
+        exit 1
+    fi
 fi
 
 # --- venv, dependencies, .env

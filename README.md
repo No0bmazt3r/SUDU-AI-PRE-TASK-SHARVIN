@@ -26,7 +26,8 @@ The script:
    `apt`/`dnf`/`brew` and Ollama's official installer on Linux / macOS (asks for your `sudo`
    password), `winget` on Windows. On Windows it then asks you to open a new terminal and run
    `setup.bat` again, because the current window can't see the new programs yet.
-2. Starts the Ollama server if it isn't running.
+2. Uses the local Ollama endpoint at `127.0.0.1:11434` and starts the server if it isn't
+   responding there, regardless of any custom `OLLAMA_HOST` inherited by the shell.
 3. Creates `.venv`, installs `requirements.txt` and copies `.env.example` to `.env` (if you don't
    have one yet).
 4. Pulls the chat model and Kev, and creates `kev-full` (section 2).
